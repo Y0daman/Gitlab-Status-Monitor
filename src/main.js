@@ -2,9 +2,13 @@ const path = require("node:path");
 const fs = require("node:fs/promises");
 const { watch } = require("node:fs");
 const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, shell, Notification } = require("electron");
-const { loadConfig, saveConfig, normalizeConfig, normalizeApiBaseUrl, resolveTokenInfo } = require("./lib/config");
-const { fetchLatestPipeline, fetchProjectBranches, fetchProjectDetails, fetchCommitGraph } = require("./lib/gitlab");
-const { aggregateLight, mapPipelineStatusToLight, lightEmoji, isOngoingPipeline, parseBranchesInput } = require("./lib/status");
+const { loadConfig, saveConfig, resolveConnectionTokenInfo, sanitizeConfigForRenderer } = require("./lib/config");
+const { saveConnection, removeConnection, changeProject } = require("./lib/config-actions");
+const { repositoryContext, connectionContext } = require("./lib/providers");
+const { collectStatuses } = require("./lib/monitor");
+const { monitorEntryKey, trayLabel } = require("./lib/presentation");
+const { createFallbackIcon, resolveRepositoryIcon } = require("./lib/repository-icons");
+const { aggregateLight, mapPipelineStatusToLight, lightEmoji, parseBranchesInput } = require("./lib/status");
 
 let tray;
 let mainWindow;
@@ -25,16 +29,11 @@ let trayReady = false;
 let updatePathWatcher;
 let updatePathWatchTimer;
 let lastNotifiedUpdateKey = "";
-
-function sanitizeConfigForRenderer(config) {
-  return {
-    ...config,
-    gitlab: {
-      ...config.gitlab,
-      token: ""
-    }
-  };
-}
+let refreshGeneration = 0;
+const repositoryIconCache = new Map();
+let fallbackRepositoryIcons;
+let refreshTask;
+let refreshConfig;
 
 function setDockVisible(visible) {
   if (process.platform !== "darwin" || !app.dock) {
@@ -79,7 +78,7 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 760,
-    minWidth: 1100,
+    minWidth: 720,
     minHeight: 680,
     show: true,
     webPreferences: {
@@ -143,42 +142,6 @@ function openDashboard() {
   setDockVisible(true);
   mainWindow.show();
   mainWindow.focus();
-}
-
-function projectDisplay(projectId, projectName) {
-  const name = String(projectName || "").trim();
-  return name ? `${name} (${projectId})` : projectId;
-}
-
-function isLatestBranchSelection(branch) {
-  return String(branch || "").trim().toLowerCase() === "latest";
-}
-
-function monitorEntryKey(projectId, branch) {
-  return `${String(projectId || "").trim()}::${String(branch || "").trim()}`;
-}
-
-function isBranchPaused(projectId, branch) {
-  const pausedEntries = (appConfig && appConfig.ui && Array.isArray(appConfig.ui.pausedEntries))
-    ? appConfig.ui.pausedEntries
-    : [];
-  return pausedEntries.includes(monitorEntryKey(projectId, branch));
-}
-
-function prunePausedEntriesForProject(projectId, branches) {
-  const id = String(projectId || "").trim();
-  const validBranches = new Set((branches || []).map((branch) => String(branch || "").trim()).filter(Boolean));
-  const pausedEntries = (appConfig && appConfig.ui && Array.isArray(appConfig.ui.pausedEntries))
-    ? appConfig.ui.pausedEntries
-    : [];
-
-  appConfig.ui.pausedEntries = pausedEntries.filter((item) => {
-    const [itemProjectId, itemBranch] = String(item).split("::");
-    if (itemProjectId !== id) {
-      return true;
-    }
-    return validBranches.has(itemBranch);
-  });
 }
 
 function parseSemver(text) {
@@ -355,22 +318,23 @@ async function refreshUpdateOffer(notifyOnNew = false) {
   return updateOffer;
 }
 
-function sendStatusUpdate(tokenInfo = resolveTokenInfo(appConfig)) {
+function currentState() {
+  return {
+    config: sanitizeConfigForRenderer(appConfig),
+    entries: statusEntries,
+    aggregate: aggregateLight(statusEntries),
+    generatedAt: new Date().toISOString(),
+    autoLaunchSupported: isAutoLaunchAvailable(),
+    updateOffer
+  };
+}
+
+function sendStatusUpdate() {
   if (!mainWindow || mainWindow.isDestroyed()) {
     return;
   }
 
-  mainWindow.webContents.send("monitor:status-update", {
-    config: sanitizeConfigForRenderer(appConfig),
-    entries: statusEntries,
-    generatedAt: new Date().toISOString(),
-    hasToken: Boolean(tokenInfo.token),
-    tokenSource: tokenInfo.source,
-    hasEnvToken: tokenInfo.hasEnvToken,
-    hasEnvGitLabToken: tokenInfo.hasEnvGitLabToken,
-    autoLaunchSupported: isAutoLaunchAvailable(),
-    updateOffer
-  });
+  mainWindow.webContents.send("monitor:status-update", currentState());
 }
 
 function stopUpdatePathWatcher() {
@@ -465,9 +429,15 @@ function rebuildTrayMenu() {
       label: "Expand per project/branch",
       checked: Boolean(appConfig.ui.expandedTray),
       click: async (item) => {
-        appConfig.ui.expandedTray = item.checked;
-        appConfig = await saveConfig(app.getPath("userData"), appConfig);
-        rebuildTrayMenu();
+        await persistConfig({ ...appConfig, ui: { ...appConfig.ui, expandedTray: item.checked } }, false);
+      }
+    },
+    {
+      type: "checkbox",
+      label: "Show full repository path",
+      checked: appConfig.ui.showFullPath,
+      click: async (item) => {
+        await persistConfig({ ...appConfig, ui: { ...appConfig.ui, showFullPath: item.checked } }, false);
       }
     }
   );
@@ -476,13 +446,13 @@ function rebuildTrayMenu() {
     menuItems.push({ type: "separator" });
     statusEntries
       .slice()
-      .sort((a, b) => `${a.projectId}:${a.branch}`.localeCompare(`${b.projectId}:${b.branch}`))
+      .sort((a, b) => `${a.connectionName}:${a.projectId}:${a.branch}`.localeCompare(`${b.connectionName}:${b.projectId}:${b.branch}`))
       .forEach((entry) => {
         const light = mapPipelineStatusToLight(entry.pipelineStatus);
-        const ongoingMarker = entry.isOngoing ? " (ongoing)" : "";
         const pipelineUrl = String(entry.pipelineWebUrl || "").trim();
         menuItems.push({
-          label: `${lightEmoji(light)} ${projectDisplay(entry.projectId, entry.projectName)} [${entry.branchDisplay || entry.branch}] - ${entry.pipelineStatus || "unknown"}${ongoingMarker}`,
+          icon: entry.iconDataUrl ? nativeImage.createFromDataURL(entry.iconDataUrl).resize({ width: 18, height: 18 }) : fallbackRepositoryIcons[entry.provider],
+          label: `${trayLabel(entry, appConfig.ui.showFullPath, lightEmoji(light))} — ${entry.connectionName}`,
           enabled: Boolean(pipelineUrl),
           click: () => {
             if (!pipelineUrl) {
@@ -513,97 +483,49 @@ function rebuildTrayMenu() {
   tray.setContextMenu(Menu.buildFromTemplate(menuItems));
 }
 
-async function refreshStatuses() {
-  const tokenInfo = resolveTokenInfo(appConfig);
-  const token = tokenInfo.token;
-  const entries = [];
-  const projectNameById = new Map(appConfig.projects.map((project) => [project.id, project.name || ""]));
+function refreshStatuses() {
+  if (refreshTask && refreshConfig === appConfig) return refreshTask;
+  refreshConfig = appConfig;
+  const task = collectAndPublishStatuses();
+  refreshTask = task;
+  task.finally(() => {
+    if (refreshTask === task) refreshTask = undefined;
+  }).catch((error) => console.error("Status refresh failed:", error.message));
+  return task;
+}
+
+async function collectAndPublishStatuses() {
+  const generation = ++refreshGeneration;
+  const config = appConfig;
   await refreshUpdateOffer(true);
-
-  let configUpdated = false;
-  await Promise.all(
-    appConfig.projects.map(async (project) => {
-      if (project.name) {
-        return;
-      }
-
-      try {
-        const details = await fetchProjectDetails({
-          apiBaseUrl: appConfig.gitlab.apiBaseUrl,
-          projectId: project.id,
-          token
-        });
-
-        if (details && details.name) {
-          project.name = details.name;
-          projectNameById.set(project.id, details.name);
-          configUpdated = true;
+  const entries = await collectStatuses(config);
+  if (generation !== refreshGeneration || config !== appConfig) return;
+  await Promise.all(entries.map(async (entry) => {
+    const connection = config.connections.find((item) => item.id === entry.connectionId);
+    const key = JSON.stringify([connection.id, connection.apiBaseUrl, entry.projectId, entry.avatarUrl, entry.defaultBranch]);
+    if (!repositoryIconCache.has(key) || Date.now() - repositoryIconCache.get(key).at > 15 * 60 * 1000) {
+      if (repositoryIconCache.size >= 256) repositoryIconCache.delete(repositoryIconCache.keys().next().value);
+      const { provider } = connectionContext(config, connection.id);
+      repositoryIconCache.set(key, { at: Date.now(), promise: resolveRepositoryIcon({
+        connection, provider, projectId: entry.projectId, avatarUrl: entry.avatarUrl, defaultBranch: entry.defaultBranch,
+        token: resolveConnectionTokenInfo(connection).token,
+        decodeImage: async (data) => {
+          const image = data ? nativeImage.createFromDataURL(data) : null;
+          return image && !image.isEmpty() ? image.resize({ width: 24, height: 24 }).toDataURL() : "";
         }
-      } catch {
-        projectNameById.set(project.id, "");
-      }
-    })
-  );
-
-  if (configUpdated) {
-    appConfig = await saveConfig(app.getPath("userData"), appConfig);
-  }
-
-  await Promise.all(
-    appConfig.projects.flatMap((project) =>
-      project.branches.map(async (branch) => {
-        const paused = isBranchPaused(project.id, branch);
-        const entry = {
-          projectId: project.id,
-          projectName: projectNameById.get(project.id) || "",
-          branch,
-          branchDisplay: branch,
-          pipelineStatus: paused ? "paused" : "unknown",
-          pipelineId: null,
-          pipelineWebUrl: "",
-          updatedAt: "",
-          error: "",
-          isOngoing: false,
-          isPaused: paused
-        };
-
-        if (paused) {
-          entries.push(entry);
-          return;
-        }
-
-        try {
-          const pipeline = await fetchLatestPipeline({
-            apiBaseUrl: appConfig.gitlab.apiBaseUrl,
-            projectId: project.id,
-            branch: isLatestBranchSelection(branch) ? "" : branch,
-            token
-          });
-
-          if (pipeline) {
-            if (isLatestBranchSelection(branch) && pipeline.ref) {
-              entry.branchDisplay = `latest -> ${pipeline.ref}`;
-            }
-            entry.pipelineStatus = pipeline.status || "unknown";
-            entry.pipelineId = pipeline.id || null;
-            entry.pipelineWebUrl = pipeline.web_url || "";
-            entry.updatedAt = pipeline.updated_at || "";
-            entry.isOngoing = isOngoingPipeline(entry.pipelineStatus);
-          }
-        } catch (error) {
-          entry.error = error.message;
-        }
-
-        entries.push(entry);
-      })
-    )
-  );
-
+      }) });
+    }
+    const icon = await repositoryIconCache.get(key).promise;
+    entry.iconDataUrl = icon.dataUrl;
+    entry.iconSource = icon.source;
+    entry.iconPath = icon.path;
+  }));
+  if (generation !== refreshGeneration || config !== appConfig) return;
   statusEntries = entries;
   if (trayReady) {
     rebuildTrayMenu();
   }
-  sendStatusUpdate(tokenInfo);
+  sendStatusUpdate();
 }
 
 function setupPolling() {
@@ -617,114 +539,75 @@ function setupPolling() {
   }, intervalMs);
 }
 
+async function persistConfig(config, refresh = true) {
+  ++refreshGeneration;
+  appConfig = await saveConfig(app.getPath("userData"), config);
+  const valid = new Set(appConfig.projects.flatMap((project) => project.branches.map((branch) => monitorEntryKey(project, branch))));
+  statusEntries = statusEntries.filter((entry) => valid.has(monitorEntryKey(entry, entry.branch)));
+  if (trayReady) rebuildTrayMenu();
+  sendStatusUpdate();
+  if (refresh || refreshTask) await refreshStatuses();
+  return sanitizeConfigForRenderer(appConfig);
+}
+
 function setupIpc() {
-  ipcMain.handle("monitor:get-state", async () => {
-    const tokenInfo = resolveTokenInfo(appConfig);
-    return {
-      config: sanitizeConfigForRenderer(appConfig),
-      entries: statusEntries,
-      generatedAt: new Date().toISOString(),
-      hasToken: Boolean(tokenInfo.token),
-      tokenSource: tokenInfo.source,
-      hasEnvToken: tokenInfo.hasEnvToken,
-      hasEnvGitLabToken: tokenInfo.hasEnvGitLabToken,
-      autoLaunchSupported: isAutoLaunchAvailable(),
-      updateOffer
-    };
-  });
+  ipcMain.handle("monitor:get-state", async () => currentState());
 
   ipcMain.handle("monitor:refresh", async () => {
+    repositoryIconCache.clear();
     await refreshStatuses();
     return { ok: true };
   });
 
-  ipcMain.handle("monitor:list-branches", async (_, projectId) => {
-    const id = String(projectId || "").trim();
-    if (!id) {
-      throw new Error("Project id/path is required");
-    }
+  ipcMain.handle("monitor:list-branches", async (_, reference) => {
+    const { provider, options } = repositoryContext(appConfig, reference);
+    return { branches: await provider.fetchProjectBranches(options) };
+  });
 
-    const tokenInfo = resolveTokenInfo(appConfig);
-    const branches = await fetchProjectBranches({
-      apiBaseUrl: appConfig.gitlab.apiBaseUrl,
-      projectId: id,
-      token: tokenInfo.token
-    });
-
-    let projectName = "";
-    try {
-      const details = await fetchProjectDetails({
-        apiBaseUrl: appConfig.gitlab.apiBaseUrl,
-        projectId: id,
-        token: tokenInfo.token
-      });
-      projectName = details.name;
-    } catch {
-      projectName = "";
-    }
-
-    return { projectId: id, projectName, branches };
+  ipcMain.handle("monitor:list-repositories", async (_, connectionId) => {
+    const { provider, connection, options } = connectionContext(appConfig, connectionId);
+    if (!provider.fetchRepositoryListing) throw new Error("Repository browsing is currently available for GitHub connections");
+    const listing = await provider.fetchRepositoryListing({ ...options, owner: connection.owner });
+    return { ...listing, tokenSource: resolveConnectionTokenInfo(connection).source };
   });
 
   ipcMain.handle("monitor:get-commit-graph", async (_, payload) => {
-    const id = String((payload && payload.projectId) || "").trim();
     const branch = String((payload && payload.branch) || "").trim();
     const limit = Math.max(20, Math.min(300, Number((payload && payload.limit) || 200)));
-    if (!id) {
-      throw new Error("Project id/path is required");
-    }
-
-    const tokenInfo = resolveTokenInfo(appConfig);
-    const graph = await fetchCommitGraph({
-      apiBaseUrl: appConfig.gitlab.apiBaseUrl,
-      projectId: id,
-      token: tokenInfo.token,
-      limit,
-      branch
-    });
-
-    return {
-      projectId: id,
-      commits: graph.commits,
-      branchHeads: graph.branchHeads,
-      mergedMergeRequests: graph.mergedMergeRequests
-    };
+    const { provider, options } = repositoryContext(appConfig, payload);
+    return provider.fetchCommitGraph({ ...options, limit, branch });
   });
 
-  ipcMain.handle("config:set-token", async (_, token) => {
-    appConfig.gitlab.token = String(token || "").trim();
-    appConfig = await saveConfig(app.getPath("userData"), appConfig);
-    await refreshStatuses();
-    return appConfig;
+  ipcMain.handle("config:save-connection", async (_, payload) => {
+    const next = saveConnection(appConfig, payload);
+    repositoryIconCache.clear();
+    statusEntries = [];
+    return persistConfig(next);
   });
 
-  ipcMain.handle("config:set-api-base", async (_, apiBaseUrl) => {
-    appConfig.gitlab.apiBaseUrl = normalizeApiBaseUrl(apiBaseUrl);
-    appConfig = await saveConfig(app.getPath("userData"), appConfig);
-    await refreshStatuses();
-    return appConfig;
-  });
+  ipcMain.handle("config:remove-connection", async (_, id) => persistConfig(removeConnection(appConfig, id)));
 
   ipcMain.handle("config:set-poll-interval", async (_, intervalSec) => {
-    appConfig.pollIntervalSec = Math.max(15, Number(intervalSec) || 60);
-    appConfig = await saveConfig(app.getPath("userData"), appConfig);
+    const result = await persistConfig({ ...appConfig, pollIntervalSec: intervalSec }, false);
     setupPolling();
-    return appConfig;
+    return result;
   });
 
   ipcMain.handle("config:set-launch-on-startup", async (_, enabled) => {
-    appConfig.ui.launchOnStartup = Boolean(enabled);
-    appConfig = await saveConfig(app.getPath("userData"), appConfig);
+    const result = await persistConfig({ ...appConfig, ui: { ...appConfig.ui, launchOnStartup: Boolean(enabled) } }, false);
     applyAutoLaunchSetting();
-    return appConfig;
+    return result;
   });
+
+  ipcMain.handle("config:set-show-full-path", async (_, enabled) =>
+    persistConfig({ ...appConfig, ui: { ...appConfig.ui, showFullPath: Boolean(enabled) } }, false));
 
   ipcMain.handle("config:set-update-path", async (_, updatePath) => {
     appConfig.ui.updatePath = String(updatePath || "").trim();
     appConfig = await saveConfig(app.getPath("userData"), appConfig);
     startUpdatePathWatcher();
     await refreshStatuses();
-    return appConfig;
+    return sanitizeConfigForRenderer(appConfig);
   });
 
   ipcMain.handle("config:add-project", async (_, payload) => {
@@ -737,42 +620,13 @@ function setupIpc() {
       ? payload.branches.map((branch) => String(branch).trim()).filter(Boolean)
       : parseBranchesInput(payload.branchesInput || "main");
 
-    const tokenInfo = resolveTokenInfo(appConfig);
-    let fetchedProjectName = "";
-    try {
-      const details = await fetchProjectDetails({
-        apiBaseUrl: appConfig.gitlab.apiBaseUrl,
-        projectId: id,
-        token: tokenInfo.token
-      });
-      fetchedProjectName = details.name;
-    } catch {
-      fetchedProjectName = "";
-    }
-
-    const existing = appConfig.projects.find((project) => project.id === id);
-    if (existing) {
-      existing.branches = Array.from(new Set([...(existing.branches || []), ...branches]));
-      if (fetchedProjectName) {
-        existing.name = fetchedProjectName;
-      }
-    } else {
-      appConfig.projects.push({ id, name: fetchedProjectName, branches });
-    }
-
-    appConfig = normalizeConfig(appConfig);
-    appConfig = await saveConfig(app.getPath("userData"), appConfig);
-    await refreshStatuses();
-    return appConfig;
+    const { provider, options, connection } = repositoryContext(appConfig, payload);
+    // Validate before saving so invalid repositories/credentials are shown to the user.
+    const details = await provider.fetchProjectDetails(options);
+    return persistConfig(changeProject(appConfig, "add", { ...details, id, connectionId: connection.id, branches }));
   });
 
-  ipcMain.handle("config:remove-project", async (_, projectId) => {
-    appConfig.projects = appConfig.projects.filter((project) => project.id !== projectId);
-    appConfig.ui.pausedEntries = (appConfig.ui.pausedEntries || []).filter((item) => !String(item).startsWith(`${projectId}::`));
-    appConfig = await saveConfig(app.getPath("userData"), appConfig);
-    await refreshStatuses();
-    return appConfig;
-  });
+  ipcMain.handle("config:remove-project", async (_, reference) => persistConfig(changeProject(appConfig, "remove", reference)));
 
   ipcMain.handle("config:set-project-branches", async (_, payload) => {
     const id = String(payload.id || "").trim();
@@ -784,17 +638,7 @@ function setupIpc() {
       ? payload.branches.map((branch) => String(branch).trim()).filter(Boolean)
       : parseBranchesInput(payload.branchesInput || "main");
 
-    const existing = appConfig.projects.find((project) => project.id === id);
-    if (!existing) {
-      throw new Error("Project not found");
-    }
-
-    existing.branches = branches.length > 0 ? Array.from(new Set(branches)) : ["main"];
-    prunePausedEntriesForProject(id, existing.branches);
-    appConfig = normalizeConfig(appConfig);
-    appConfig = await saveConfig(app.getPath("userData"), appConfig);
-    await refreshStatuses();
-    return appConfig;
+    return persistConfig(changeProject(appConfig, "branches", { ...payload, id, branches }));
   });
 
   ipcMain.handle("config:set-branch-paused", async (_, payload) => {
@@ -806,19 +650,7 @@ function setupIpc() {
       throw new Error("Project id/path and branch are required");
     }
 
-    const key = monitorEntryKey(id, branch);
-    const pausedSet = new Set((appConfig.ui.pausedEntries || []).map((item) => String(item)));
-    if (paused) {
-      pausedSet.add(key);
-    } else {
-      pausedSet.delete(key);
-    }
-
-    appConfig.ui.pausedEntries = Array.from(pausedSet);
-    appConfig = normalizeConfig(appConfig);
-    appConfig = await saveConfig(app.getPath("userData"), appConfig);
-    await refreshStatuses();
-    return appConfig;
+    return persistConfig(changeProject(appConfig, "pause", { ...payload, id, branch, paused }));
   });
 
   ipcMain.handle("updater:check", async () => {
@@ -852,6 +684,7 @@ function setupIpc() {
 
 async function bootstrap() {
   appConfig = await loadConfig(app.getPath("userData"));
+  fallbackRepositoryIcons = Object.fromEntries(["gitlab", "github"].map((provider) => [provider, createFallbackIcon(nativeImage, provider)]));
   applyAutoLaunchSetting();
   startUpdatePathWatcher();
 

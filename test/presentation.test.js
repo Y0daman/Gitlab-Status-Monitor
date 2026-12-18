@@ -1,0 +1,121 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const { projectName, trayLabel, monitorEntryKey } = require("../src/lib/presentation");
+const { fetchRepositoryIcon, resolveRepositoryIcon, MAX_IMAGE_BYTES } = require("../src/lib/repository-icons");
+const { rankIconPaths } = require("../src/lib/icon-assets");
+const png = fs.readFileSync(require.resolve("../src/assets/github.png"));
+const connection = { provider: "gitlab", apiBaseUrl: "https://work.example/api/v4" };
+
+function mockFetch(t, fn) {
+  const original = global.fetch;
+  global.fetch = fn;
+  t.after(() => { global.fetch = original; });
+}
+
+test("full/short names preserve ID, branch, status and ongoing marker in tray", () => {
+  const entry = { connectionId: "work", projectId: "42", projectName: "Group / Tools / Repo", shortName: "Repo", branch: "latest", branchDisplay: "latest -> dev", pipelineStatus: "running", isOngoing: true };
+  assert.equal(projectName(entry, true), "Group / Tools / Repo");
+  assert.equal(projectName(entry, false), "Repo");
+  assert.equal(trayLabel(entry, false, "🟡"), "🟡 Repo (42) [latest -> dev] - running (ongoing)");
+  assert.match(trayLabel(entry, true, "🟡"), /Group \/ Tools \/ Repo/);
+  assert.equal(projectName({ name: "group / fallback" }, false), "fallback");
+  assert.match(trayLabel({ ...entry, projectId: "group/repo", repositoryId: "42" }, false, "🟡"), /Repo \(42\)/);
+  assert.notEqual(monitorEntryKey({ connectionId: "a", id: "42" }, "dev::branch"), monitorEntryKey({ connectionId: "b", id: "42" }, "dev::branch"));
+});
+
+test("signed CDN avatar redirects work with octet-stream and never receive API credentials", async (t) => {
+  const calls = [];
+  mockFetch(t, async (url, options) => {
+    calls.push({ url, options });
+    if (new URL(url).hostname === "work.example") return new Response(null, { status: 302, headers: { location: "https://uploads.example/image?signature=test" } });
+    return new Response(png, { headers: { "content-type": "application/octet-stream" } });
+  });
+  assert.match(await fetchRepositoryIcon("/projects/42/avatar", connection, "test-secret"), /^data:image\/png;base64,/);
+  assert.equal(calls[0].options.headers["PRIVATE-TOKEN"], "test-secret");
+  assert.equal(calls[0].options.redirect, "manual");
+  assert.equal(calls[1].options.headers["PRIVATE-TOKEN"], undefined);
+  assert.equal(calls[1].options.headers.Authorization, undefined);
+});
+
+test("redirects cannot downgrade HTTPS, loop forever, or regain credentials after leaving the API origin", async (t) => {
+  let calls = 0;
+  mockFetch(t, async (_url, options) => {
+    calls += 1;
+    if (calls === 1) return new Response(null, { status: 302, headers: { location: "https://uploads.example/image" } });
+    if (calls === 2) return new Response(null, { status: 302, headers: { location: "https://work.example/final" } });
+    assert.equal(options.headers["PRIVATE-TOKEN"], undefined);
+    return new Response(png);
+  });
+  assert.match(await fetchRepositoryIcon("/avatar", connection, "secret"), /^data:image\/png/);
+  global.fetch = async () => new Response(null, { status: 302, headers: { location: "http://uploads.example/image" } });
+  assert.equal(await fetchRepositoryIcon("/avatar", connection, "secret"), "");
+  calls = 0;
+  global.fetch = async () => {
+    calls += 1;
+    return new Response(null, { status: 302, headers: { location: "/loop" } });
+  };
+  assert.equal(await fetchRepositoryIcon("/avatar", connection, "secret"), "");
+  assert.equal(calls, 5);
+});
+
+test("image loading rejects untrusted starting URLs, forged content types, HTML and oversized responses", async (t) => {
+  let calls = 0;
+  mockFetch(t, async () => { calls += 1; return new Response("not-an-image", { headers: { "content-type": "image/png" } }); });
+  for (const url of ["https://unrelated.example/avatar", "file:///etc/passwd", "https://user:password@work.example/avatar"]) {
+    assert.equal(await fetchRepositoryIcon(url, connection, "secret"), "");
+  }
+  assert.equal(calls, 0);
+  assert.equal(await fetchRepositoryIcon("/avatar", connection, "secret"), "");
+  global.fetch = async () => new Response(Buffer.alloc(MAX_IMAGE_BYTES + 1));
+  assert.equal(await fetchRepositoryIcon("/avatar", connection, "secret"), "");
+});
+
+test("asset paths prioritize root icon.png and reject unrelated files and traversal", () => {
+  assert.deepEqual(rankIconPaths(["src/assets/app-icon.png", "assets/logo.png", "assets/app-icon.png", "assets/icon.png", "../assets/icon.png", "assets/nested/icon.png", "docs/icon.png"]),
+    ["assets/icon.png", "assets/app-icon.png", "src/assets/app-icon.png"]);
+});
+
+test("GitLab repository avatar API has priority over asset discovery", async (t) => {
+  mockFetch(t, async (url) => {
+    assert.equal(url, "https://work.example/api/v4/projects/42/avatar");
+    return new Response(png);
+  });
+  const result = await resolveRepositoryIcon({
+    connection, projectId: "42", avatarUrl: "/uploads/private.png", token: "secret",
+    provider: { fetchIconAssets: async () => { throw new Error("must not be called"); } }
+  });
+  assert.equal(result.source, "project-avatar");
+  assert.match(result.dataUrl, /^data:image\/png/);
+});
+
+test("failed avatar downloads/decoding fall through to repo assets then provider logos", async (t) => {
+  mockFetch(t, async (url) => url.endsWith("/good") ? new Response(png) : new Response("denied", { status: 401 }));
+  const options = {
+    connection, projectId: "42", avatarUrl: "/private", token: "secret", defaultBranch: "trunk",
+    provider: { fetchIconAssets: async (request) => {
+      assert.equal(request.defaultBranch, "trunk");
+      return [{ path: "assets/icon.png", url: "https://work.example/bad" }, { path: "assets/app-icon.png", url: "https://work.example/good" }];
+    } }
+  };
+  const result = await resolveRepositoryIcon(options);
+  assert.equal(result.source, "repository-asset");
+  assert.equal(result.path, "assets/app-icon.png");
+  assert.equal((await resolveRepositoryIcon({ ...options, decodeImage: async () => "" })).source, "provider");
+  assert.equal((await resolveRepositoryIcon({ ...options, provider: { fetchIconAssets: async () => { throw new Error("no contents permission"); } } })).source, "provider");
+});
+
+test("GitHub profile pictures are never used as repository icons; authenticated asset contents are used", async (t) => {
+  mockFetch(t, async (url, options) => {
+    assert.equal(url, "https://api.github.example/repos/owner/repo/contents/assets/icon.png");
+    assert.equal(options.headers.Authorization, "Bearer github-test-key");
+    assert.equal(options.headers.Accept, "application/vnd.github.raw+json");
+    return new Response(png, { headers: { "content-type": "application/octet-stream" } });
+  });
+  const result = await resolveRepositoryIcon({
+    connection: { provider: "github", apiBaseUrl: "https://api.github.example" }, projectId: "owner/repo",
+    avatarUrl: "https://avatars.githubusercontent.com/u/1", token: "github-test-key",
+    provider: { fetchIconAssets: async () => [{ path: "assets/icon.png", url: "https://api.github.example/repos/owner/repo/contents/assets/icon.png", accept: "application/vnd.github.raw+json" }] }
+  });
+  assert.equal(result.source, "repository-asset");
+});

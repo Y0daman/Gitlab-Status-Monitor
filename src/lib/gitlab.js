@@ -1,3 +1,5 @@
+const { rankIconPaths } = require("./icon-assets");
+
 async function requestJson(url, token, options = {}) {
   const headers = {
     "Content-Type": "application/json"
@@ -7,13 +9,12 @@ async function requestJson(url, token, options = {}) {
     headers["PRIVATE-TOKEN"] = token;
   }
 
-  const response = await fetch(url, { headers });
+  const response = await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(20000) });
   const contentType = String(response.headers.get("content-type") || "");
   const bodyText = await response.text();
 
   if (!response.ok) {
-    const preview = bodyText.slice(0, 160).replace(/\s+/g, " ");
-    throw new Error(`GitLab API error ${response.status}. Check token and API base URL. Response preview: ${preview}`);
+    throw new Error(`GitLab API error ${response.status}. Check token, repository access and API base URL.`);
   }
 
   try {
@@ -23,11 +24,10 @@ async function requestJson(url, token, options = {}) {
     }
     return data;
   } catch {
-    const preview = bodyText.slice(0, 160).replace(/\s+/g, " ");
     if (contentType.includes("text/html") || bodyText.trim().startsWith("<")) {
       throw new Error("Received HTML instead of JSON. API base URL likely wrong. Use a URL ending with /api/v4.");
     }
-    throw new Error(`Invalid JSON response from GitLab API. Response preview: ${preview}`);
+    throw new Error("Invalid JSON response from GitLab API.");
   }
 }
 
@@ -174,13 +174,47 @@ async function fetchProjectDetails({ apiBaseUrl, projectId, token }) {
 
   return {
     id: String(project.id || projectId),
-    name: String(project.name_with_namespace || project.name || project.path_with_namespace || projectId)
+    repositoryId: String(project.id || projectId),
+    name: String(project.name_with_namespace || project.name || project.path_with_namespace || projectId),
+    shortName: String(project.name || project.path || ""),
+    pathWithNamespace: String(project.path_with_namespace || ""),
+    avatarUrl: String(project.avatar_url || ""),
+    webUrl: String(project.web_url || ""),
+    defaultBranch: String(project.default_branch || "")
   };
+}
+
+async function fetchIconAssets({ apiBaseUrl, projectId, token, defaultBranch = "" }) {
+  const endpoint = `${apiBaseUrl}/projects/${encodeProjectId(projectId)}/repository`;
+  const list = async (recursive) => {
+    const paths = [];
+    for (let page = 1; page <= 20; page += 1) {
+      const query = new URLSearchParams({ per_page: "100", page: String(page) });
+      if (defaultBranch) query.set("ref", defaultBranch);
+      if (recursive) query.set("recursive", "true");
+      else query.set("path", "assets");
+      const result = await requestJson(`${endpoint}/tree?${query}`, token, { withHeaders: true });
+      if (!Array.isArray(result.data)) break;
+      paths.push(...result.data.filter((file) => file.type === "blob").map((file) => file.path));
+      if (!result.headers.get("x-next-page")) break;
+    }
+    return paths;
+  };
+  let paths = [];
+  try { paths = await list(false); } catch { /* No root assets directory. */ }
+  if (!rankIconPaths(paths).length) {
+    try { paths = await list(true); } catch { return []; }
+  }
+  const query = new URLSearchParams({ ref: defaultBranch || "HEAD" });
+  return rankIconPaths(paths).map((path) => ({
+    path, url: `${endpoint}/files/${encodeURIComponent(path)}/raw?${query}`
+  }));
 }
 
 module.exports = {
   fetchLatestPipeline,
   fetchProjectBranches,
   fetchProjectDetails,
-  fetchCommitGraph
+  fetchCommitGraph,
+  fetchIconAssets
 };

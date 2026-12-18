@@ -21,6 +21,7 @@
           <button id="refresh-btn">Refresh</button>
         </div>
       </header>
+      <p id="app-error" class="error-banner" role="alert" hidden></p>
 
       <div class="app-tabs" role="tablist" aria-label="Main app tabs">
         <button class="app-tab-btn active" data-app-tab-target="panel-main" role="tab" aria-selected="true">Main</button>
@@ -30,16 +31,25 @@
 
       <div id="panel-main" class="app-tab-panel active" role="tabpanel">
         <section class="card">
-          <h2>Current Pipeline Status</h2>
+          <div class="status-heading">
+            <h2>Current Pipeline Status</h2>
+            <span id="overall-status" class="pill gray">UNKNOWN</span>
+          </div>
+          <label class="inline-check" for="show-full-path">
+            <input id="show-full-path" type="checkbox" checked />
+            Show full repository path (dashboard and tray)
+          </label>
           <div class="table-wrap">
             <table>
               <thead>
                 <tr>
+                  <th>Repo</th>
                   <th>Light</th>
                   <th>Project Name</th>
                   <th>Project ID</th>
+                  <th>Connection</th>
                   <th>Branch</th>
-                  <th>Pipeline</th>
+                  <th>Current status</th>
                   <th>Updated</th>
                   <th>Monitoring</th>
                   <th>Details</th>
@@ -54,8 +64,19 @@
       <div id="panel-config" class="app-tab-panel" role="tabpanel">
         <section class="card">
           <h2>Monitored Projects</h2>
+          <label for="project-connection">Connection</label>
+          <select id="project-connection" aria-label="Repository connection" required></select>
+          <div id="repository-browser" class="repository-browser" hidden>
+            <div class="inline-form repository-picker">
+              <button id="load-repositories-btn" type="button">List GitHub Repositories</button>
+              <select id="repository-select" aria-label="GitHub repository to add" disabled>
+                <option value="">Load repositories first</option>
+              </select>
+            </div>
+            <p id="repository-list-status" class="subnote" role="status"></p>
+          </div>
           <form id="add-project-form" class="inline-form">
-            <input id="project-id" type="text" placeholder="Project ID or group/project" required />
+            <input id="project-id" type="text" placeholder="Choose a repository above, or enter ID/path" aria-label="Repository ID or path" required />
             <button id="load-branches-btn" type="button">Load Branches</button>
             <select id="project-branches" aria-label="Branch to monitor">
               <option value="main">main</option>
@@ -68,9 +89,13 @@
             <table>
               <thead>
                 <tr>
+                  <th>Repo</th>
+                  <th>Light</th>
                   <th>Project Name</th>
                   <th>Project ID</th>
+                  <th>Connection</th>
                   <th>Branch</th>
+                  <th>Current status</th>
                   <th>Action</th>
                 </tr>
               </thead>
@@ -81,14 +106,36 @@
 
         <section class="card grid-two">
           <div>
-            <h2>Connection</h2>
-            <label for="token">Personal Access Token (optional if env TOKEN/GITLAB_TOKEN is set)</label>
-            <input id="token" type="password" placeholder="glpat-..." />
-            <button id="save-token-btn">Save Token</button>
-
-            <label for="api-base">GitLab API Base URL</label>
-            <input id="api-base" type="text" placeholder="https://gitlab.com/api/v4" />
-            <button id="save-api-btn">Save API Base</button>
+            <h2>Connections</h2>
+            <p class="subnote">Each connection has its own server and token. Add multiple connections to the same server to use different keys for different repositories.</p>
+            <form id="connection-form">
+              <label for="connection-select">Edit connection</label>
+              <select id="connection-select"></select>
+              <label for="connection-name">Connection name (display only)</label>
+              <input id="connection-name" type="text" placeholder="Work GitLab / Personal GitHub" required />
+              <label for="connection-provider">Provider</label>
+              <select id="connection-provider">
+                <option value="gitlab">GitLab</option>
+                <option value="github">GitHub / GitHub Enterprise</option>
+              </select>
+              <div id="connection-owner-fields" hidden>
+                <label for="connection-owner">GitHub account / organization</label>
+                <input id="connection-owner" type="text" placeholder="e.g. Y0daman" autocomplete="off" />
+                <p class="subnote">Used to list repositories. Leave blank with a token to list all repositories that token can access.</p>
+              </div>
+              <label for="api-base">Server / API base URL</label>
+              <input id="api-base" type="url" placeholder="https://gitlab.com/api/v4" required />
+              <label for="token">Personal Access Token</label>
+              <input id="token" type="password" autocomplete="new-password" placeholder="Leave blank to keep saved token" />
+              <label class="inline-check" for="clear-token"><input id="clear-token" type="checkbox" />Remove saved token</label>
+              <label for="connection-env">Environment variable fallback (optional)</label>
+              <input id="connection-env" type="text" placeholder="e.g. WORK_GITLAB_TOKEN or GITHUB_TOKEN" pattern="[A-Za-z_][A-Za-z0-9_]*" />
+              <p class="subnote">Enter the variable name only: TOKEN for GitLab, GITHUB_TOKEN for GitHub. Put token values in Personal Access Token, never in this field. The variable must be available to the app process.</p>
+              <p id="connection-token-state" class="subnote"></p>
+              <p class="subnote">Changing server/provider clears the saved token unless you enter a new one. Saved tokens stay in the local config file; they are not sent back to this dashboard.</p>
+              <button id="save-connection-btn" type="submit">Save Connection</button>
+              <button id="remove-connection-btn" type="button">Remove Connection</button>
+            </form>
           </div>
           <div>
             <h2>Polling</h2>
@@ -113,18 +160,6 @@
             <p id="update-status" class="subnote"></p>
 
             <div class="status-panel">
-              <div>
-                <span class="label">Token active:</span>
-                <span id="token-active">No</span>
-              </div>
-              <div>
-                <span class="label">Token source:</span>
-                <span id="token-source">none</span>
-              </div>
-              <div>
-                <span class="label">Env TOKEN found:</span>
-                <span id="env-token-found">No</span>
-              </div>
               <div>
                 <span class="label">Last update:</span>
                 <span id="last-update">-</span>
@@ -175,6 +210,7 @@
       </div>
     </main>
 
+    <script src="../lib/presentation.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

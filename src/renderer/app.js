@@ -20,8 +20,24 @@ function statusToLight(status) {
 
 const elements = {
   refreshBtn: document.getElementById("refresh-btn"),
-  saveTokenBtn: document.getElementById("save-token-btn"),
-  saveApiBtn: document.getElementById("save-api-btn"),
+  connectionForm: document.getElementById("connection-form"),
+  connectionSelect: document.getElementById("connection-select"),
+  connectionName: document.getElementById("connection-name"),
+  connectionProvider: document.getElementById("connection-provider"),
+  connectionOwner: document.getElementById("connection-owner"),
+  connectionOwnerFields: document.getElementById("connection-owner-fields"),
+  connectionEnv: document.getElementById("connection-env"),
+  connectionTokenState: document.getElementById("connection-token-state"),
+  removeConnectionBtn: document.getElementById("remove-connection-btn"),
+  clearTokenInput: document.getElementById("clear-token"),
+  projectConnection: document.getElementById("project-connection"),
+  repositoryBrowser: document.getElementById("repository-browser"),
+  loadRepositoriesBtn: document.getElementById("load-repositories-btn"),
+  repositorySelect: document.getElementById("repository-select"),
+  repositoryListStatus: document.getElementById("repository-list-status"),
+  showFullPath: document.getElementById("show-full-path"),
+  overallStatus: document.getElementById("overall-status"),
+  appError: document.getElementById("app-error"),
   savePollBtn: document.getElementById("save-poll-btn"),
   saveStartupBtn: document.getElementById("save-startup-btn"),
   saveUpdatePathBtn: document.getElementById("save-update-path-btn"),
@@ -36,9 +52,6 @@ const elements = {
   updatePathInput: document.getElementById("update-path"),
   startupSupportNote: document.getElementById("startup-support-note"),
   updateStatus: document.getElementById("update-status"),
-  tokenActive: document.getElementById("token-active"),
-  tokenSource: document.getElementById("token-source"),
-  envTokenFound: document.getElementById("env-token-found"),
   lastUpdate: document.getElementById("last-update"),
   addProjectForm: document.getElementById("add-project-form"),
   projectIdInput: document.getElementById("project-id"),
@@ -69,13 +82,116 @@ let appState = {
 
 const repoBranchesCache = new Map();
 let lastCommitGraphSvg = "";
+const { projectKey, monitorEntryKey, projectName } = window.MonitorPresentation;
+let renderedConnectionState = "";
+let repositoryBrowserKey = "";
+let repositoryRequestId = 0;
+let discoveredRepositories = [];
 
-function projectDisplayName(project) {
-  return project.name || "-";
+function syncRepositoryBrowser(reset = false) {
+  const connection = appState.config.connections.find((item) => item.id === elements.projectConnection.value);
+  const github = connection?.provider === "github";
+  elements.repositoryBrowser.hidden = !github;
+  const key = github ? JSON.stringify([connection.id, connection.apiBaseUrl, connection.owner, connection.hasToken]) : "";
+  if (!reset && repositoryBrowserKey === key) return;
+  repositoryBrowserKey = key;
+  ++repositoryRequestId;
+  discoveredRepositories = [];
+  elements.repositorySelect.replaceChildren(new Option("Load repositories first", ""));
+  elements.repositorySelect.disabled = true;
+  elements.loadRepositoriesBtn.textContent = "List GitHub Repositories";
+  elements.loadRepositoriesBtn.disabled = !github || (!connection.hasToken && !connection.owner);
+  elements.repositoryListStatus.textContent = !github ? "" : connection.owner
+    ? `Browse repositories owned by ${connection.owner}. Private repositories require a token with access.`
+    : connection.hasToken ? "Browse repositories accessible to this connection's token."
+      : "Set a GitHub account/organization or token under Connections, then save the connection.";
 }
 
-function monitorEntryKey(projectId, branch) {
-  return `${String(projectId || "").trim()}::${String(branch || "").trim()}`;
+async function loadRepositories() {
+  const connectionId = elements.projectConnection.value;
+  const key = repositoryBrowserKey;
+  const request = ++repositoryRequestId;
+  elements.loadRepositoriesBtn.disabled = true;
+  elements.loadRepositoriesBtn.textContent = "Loading…";
+  elements.repositorySelect.disabled = true;
+  elements.repositorySelect.replaceChildren(new Option("Loading repositories…", ""));
+  discoveredRepositories = [];
+  elements.repositoryListStatus.textContent = "Loading repositories…";
+  try {
+    const result = await window.monitorApi.listRepositories(connectionId);
+    if (request !== repositoryRequestId || key !== repositoryBrowserKey) return;
+    discoveredRepositories = result.repositories || [];
+    elements.repositorySelect.replaceChildren(new Option("Choose a repository…", ""));
+    for (const repo of discoveredRepositories) {
+      elements.repositorySelect.add(new Option(`${repo.fullName}${repo.private ? " (private)" : ""}${repo.archived ? " (archived)" : ""}`, repo.id));
+    }
+    elements.repositorySelect.disabled = !discoveredRepositories.length;
+    const count = discoveredRepositories.length === 1 ? "1 repository found." : `${discoveredRepositories.length} repositories found.`;
+    elements.repositoryListStatus.textContent = [
+      discoveredRepositories.length ? `${count} Choose one to load its branches, then click Add.`
+        : "No repositories found. Check the account and token's repository access.",
+      `Authentication: ${result.authenticated ? `token active (${result.tokenSource})` : "none — public repositories only"}.`,
+      ...(result.warnings || [])
+    ].join(" ");
+  } catch (error) {
+    if (request !== repositoryRequestId || key !== repositoryBrowserKey) return;
+    elements.repositorySelect.replaceChildren(new Option("Could not load repositories", ""));
+    elements.repositoryListStatus.textContent = error.message || String(error);
+  } finally {
+    if (request === repositoryRequestId && key === repositoryBrowserKey) {
+      elements.loadRepositoriesBtn.disabled = false;
+      elements.loadRepositoriesBtn.textContent = "List GitHub Repositories";
+    }
+  }
+}
+
+function projectDisplayName(project) {
+  const entry = appState.entries.find((item) => item.projectKey === projectKey(project));
+  return projectName(entry || project, appState.config?.ui.showFullPath !== false);
+}
+
+function referenceFromKey(key) {
+  const [connectionId, id] = JSON.parse(key);
+  return { connectionId, id };
+}
+
+function showError(error) {
+  elements.appError.textContent = error?.message || String(error);
+  elements.appError.hidden = false;
+}
+
+window.addEventListener("unhandledrejection", (event) => {
+  event.preventDefault();
+  showError(event.reason);
+});
+
+function cachedBranches(reference) {
+  const connection = appState.config.connections.find((item) => item.id === reference.connectionId);
+  const key = JSON.stringify([projectKey(reference), connection?.apiBaseUrl, connection?.provider]);
+  if (!repoBranchesCache.has(key)) {
+    repoBranchesCache.set(key, window.monitorApi.listBranches(reference).then((result) => result.branches || []).catch((error) => {
+      repoBranchesCache.delete(key);
+      throw error;
+    }));
+  }
+  return repoBranchesCache.get(key);
+}
+
+function repoIcon(project) {
+  const entry = appState.entries.find((item) => item.projectKey === projectKey(project));
+  const data = entry?.iconDataUrl || project.iconDataUrl || "";
+  const provider = project.provider || appState.config.connections.find((item) => item.id === project.connectionId)?.provider;
+  const providerName = provider === "github" ? "GitHub" : "GitLab";
+  const source = /^data:image\/png;base64,/.test(data) ? data : `../assets/${provider === "github" ? "github" : "gitlab"}.svg`;
+  const icon = entry || project;
+  const description = icon.iconSource === "repository-asset" ? `${providerName}: ${icon.iconPath}`
+    : icon.iconSource === "project-avatar" ? `${providerName}: project avatar` : `${providerName}: provider logo`;
+  return `<img class="repo-icon" src="${escapeHtml(source)}" alt="${providerName} repository" title="${escapeHtml(description)}" />`;
+}
+
+function connectionName(connectionId) {
+  const connection = appState.config.connections.find((item) => item.id === connectionId);
+  return connection ? `${connection.name} (${connection.provider})` : connectionId;
 }
 
 function pausedEntrySet() {
@@ -711,6 +827,7 @@ function setCommitGraphOutput(content) {
 
 function renderTreeProjectOptions(projects) {
   const previous = elements.repoProjectSelect.value;
+  const previousBranch = elements.repoBranchSelect.value;
   elements.repoProjectSelect.innerHTML = "";
 
   if (!projects || projects.length === 0) {
@@ -732,19 +849,20 @@ function renderTreeProjectOptions(projects) {
 
   projects.forEach((project) => {
     const option = document.createElement("option");
-    option.value = project.id;
-    option.textContent = `${projectDisplayName(project)} (${project.id})`;
+    option.value = projectKey(project);
+    const entry = appState.entries.find((item) => item.projectKey === projectKey(project));
+    option.textContent = `${projectDisplayName(project)} (${entry?.repositoryId || project.repositoryId || project.id}) — ${connectionName(project.connectionId)}`;
     elements.repoProjectSelect.appendChild(option);
   });
 
-  if (previous && projects.some((project) => project.id === previous)) {
+  if (previous && projects.some((project) => projectKey(project) === previous)) {
     elements.repoProjectSelect.value = previous;
   }
 
-  updateRepoBranchSelect();
+  updateRepoBranchSelect(previous === elements.repoProjectSelect.value ? previousBranch : "");
 }
 
-async function updateRepoBranchSelect() {
+async function updateRepoBranchSelect(preselected = "") {
   const projectId = String(elements.repoProjectSelect.value || "").trim();
   elements.repoBranchSelect.innerHTML = "";
 
@@ -756,14 +874,11 @@ async function updateRepoBranchSelect() {
   elements.repoBranchSelect.disabled = true;
 
   try {
-    let branches = repoBranchesCache.get(projectId);
-    if (!branches) {
-      const result = await window.monitorApi.listBranches(projectId);
-      branches = Array.isArray(result.branches) ? result.branches : [];
-      repoBranchesCache.set(projectId, branches);
-    }
+    const branches = await cachedBranches(referenceFromKey(projectId));
+    if (elements.repoProjectSelect.value !== projectId) return;
 
-    const preferred = branches.includes("main") ? "main" : branches.includes("master") ? "master" : (branches[0] || "");
+    const preferred = branches.includes(preselected) ? preselected
+      : branches.includes("main") ? "main" : branches.includes("master") ? "master" : (branches[0] || "");
     const ordered = preferred ? [preferred, ...branches.filter((item) => item !== preferred)] : branches;
 
     ordered.forEach((branch) => {
@@ -783,282 +898,162 @@ async function updateRepoBranchSelect() {
       elements.repoBranchSelect.value = preferred;
       elements.repoBranchSelect.disabled = false;
     }
-  } catch {
-    const fallback = document.createElement("option");
-    fallback.value = "main";
-    fallback.textContent = "main";
-    elements.repoBranchSelect.appendChild(fallback);
-    elements.repoBranchSelect.value = "main";
-    elements.repoBranchSelect.disabled = false;
-  }
-}
-
-async function loadBranchesForProject(projectId, preselectedBranches = [], targetSelect = elements.projectBranchesInput, withLoadingButton = true) {
-  const id = String(projectId || "").trim();
-  if (!id) {
-    return;
-  }
-
-  if (withLoadingButton) {
-    elements.loadBranchesBtn.disabled = true;
-    elements.loadBranchesBtn.textContent = "Loading...";
-  }
-
-  try {
-    const result = await window.monitorApi.listBranches(id);
-    targetSelect.innerHTML = "";
-
-    const allBranches = ["latest", ...(result.branches || [])];
-    const uniqueBranches = Array.from(new Set(allBranches));
-
-    for (const branch of uniqueBranches) {
-      const option = document.createElement("option");
-      option.value = branch;
-      option.textContent = branch === "latest" ? "latest (all branches)" : branch;
-      option.selected = preselectedBranches.includes(branch) || (!preselectedBranches.length && branch === "main");
-      targetSelect.appendChild(option);
-    }
   } catch (error) {
-    targetSelect.innerHTML = "";
-    const fallback = document.createElement("option");
-    fallback.value = "main";
-    fallback.textContent = "main";
-    fallback.selected = true;
-    targetSelect.appendChild(fallback);
+    showError(error);
+    elements.repoBranchSelect.disabled = true;
+  }
+}
+
+async function loadBranchesForProject(reference, preferredBranch = "") {
+  elements.loadBranchesBtn.disabled = true;
+  try {
+    const branches = await cachedBranches(reference);
+    if (reference.id !== elements.projectIdInput.value.trim() || reference.connectionId !== elements.projectConnection.value) return;
+    elements.projectBranchesInput.replaceChildren();
+    for (const branch of [...new Set(["latest", ...branches])]) {
+      elements.projectBranchesInput.add(new Option(branch === "latest" ? "latest (all branches)" : branch, branch));
+    }
+    elements.projectBranchesInput.value = branches.includes(preferredBranch) ? preferredBranch
+      : branches.includes("main") ? "main" : "latest";
   } finally {
-    if (withLoadingButton) {
-      elements.loadBranchesBtn.disabled = false;
-      elements.loadBranchesBtn.textContent = "Load Branches";
-    }
+    elements.loadBranchesBtn.disabled = false;
   }
 }
 
-async function wireProjectBranchSelectors(projects) {
-  const selectors = elements.projectsTable.querySelectorAll("select[data-project-branch-select]");
-
-  for (const select of selectors) {
-    const projectId = String(select.dataset.projectId || "").trim();
-    const currentBranch = String(select.dataset.currentBranch || "").trim();
-    if (!projectId) {
-      continue;
-    }
-
-    const project = projects.find((item) => item.id === projectId);
-    const selectedBranch = currentBranch || (project && project.branches && project.branches.length > 0 ? project.branches[0] : "main");
-
-    await loadBranchesForProject(projectId, [selectedBranch], select, false);
-
-    select.addEventListener("change", async () => {
-      const nextBranch = String(select.value || "").trim();
-      if (!nextBranch) {
-        return;
-      }
-
-      const existingBranches = project && Array.isArray(project.branches) ? project.branches.slice() : [selectedBranch];
-      const replacedBranches = existingBranches.map((branch) => (branch === selectedBranch ? nextBranch : branch));
-      const unique = Array.from(new Set(replacedBranches.filter(Boolean)));
-
-      select.disabled = true;
-      try {
-        await window.monitorApi.setProjectBranches({ id: projectId, branches: unique.length > 0 ? unique : [nextBranch] });
-        await refreshState();
-      } finally {
-        select.disabled = false;
-      }
-    });
-  }
+function branchControl(reference, branch) {
+  return `<select data-branch-select="1" data-project-key="${escapeHtml(projectKey(reference))}" data-current-branch="${escapeHtml(branch)}" aria-label="Change monitored branch">
+    <option value="${escapeHtml(branch)}">${escapeHtml(branch)}</option></select>`;
 }
 
-async function wireStatusBranchSelectors(projects) {
-  const selectors = elements.statusTable.querySelectorAll("select[data-status-branch-select]");
+function pauseControl(reference, branch) {
+  const paused = pausedEntrySet().has(monitorEntryKey(reference, branch));
+  return `<button data-action="pause" data-project-key="${escapeHtml(projectKey(reference))}" data-branch="${escapeHtml(branch)}" data-paused="${paused}">${paused ? "Resume" : "Pause"}</button>`;
+}
 
-  for (const select of selectors) {
-    const projectId = String(select.dataset.projectId || "").trim();
-    const currentBranch = String(select.dataset.currentBranch || "").trim();
-    if (!projectId) {
-      continue;
+function statusText(entry) {
+  return `${entry.error ? "error" : entry.pipelineStatus || "unknown"}${entry.isOngoing ? " (ongoing)" : ""}`;
+}
+
+function fillBranchSelectors(table) {
+  table.querySelectorAll("select[data-branch-select]").forEach(async (select) => {
+    try {
+      const branches = await cachedBranches(referenceFromKey(select.dataset.projectKey));
+      if (!select.isConnected) return;
+      const current = select.dataset.currentBranch;
+      select.replaceChildren();
+      for (const branch of [...new Set([current, "latest", ...branches])]) {
+        select.add(new Option(branch === "latest" ? "latest (all branches)" : branch, branch));
+      }
+      select.value = current;
+    } catch (error) {
+      select.title = error.message;
+      // Keep the selected branch on API failure rather than silently switching.
     }
-
-    await loadBranchesForProject(projectId, [currentBranch], select, false);
-
-    select.addEventListener("change", async () => {
-      const nextBranch = String(select.value || "").trim();
-      if (!nextBranch) {
-        return;
-      }
-
-      const project = (projects || []).find((item) => item.id === projectId);
-      const existingBranches = project && Array.isArray(project.branches) ? project.branches.slice() : [currentBranch || "main"];
-      const replacedBranches = existingBranches.map((branch) => (branch === currentBranch ? nextBranch : branch));
-      const unique = Array.from(new Set(replacedBranches.filter(Boolean)));
-
-      select.disabled = true;
-      try {
-        await window.monitorApi.setProjectBranches({ id: projectId, branches: unique.length > 0 ? unique : [nextBranch] });
-        await refreshState();
-      } finally {
-        select.disabled = false;
-      }
-    });
-  }
+  });
 }
 
 function renderProjects(projects) {
   elements.projectsTable.innerHTML = "";
-  const pausedSet = pausedEntrySet();
-
-  if (!projects || projects.length === 0) {
-    const row = document.createElement("tr");
-    row.innerHTML = `<td colspan="4">No projects configured yet.</td>`;
-    elements.projectsTable.appendChild(row);
-    return;
-  }
-
   for (const project of projects) {
-    const branches = Array.isArray(project.branches) && project.branches.length > 0 ? project.branches : ["main"];
-    for (const branch of branches) {
+    for (const branch of project.branches) {
+      const entry = appState.entries.find((item) => item.projectKey === projectKey(project) && item.branch === branch) || {};
+      const light = statusToLight(entry.pipelineStatus);
       const row = document.createElement("tr");
       row.innerHTML = `
-        <td class="break">${projectDisplayName(project)}</td>
-        <td class="break">${project.id}</td>
-        <td class="break">${branch}</td>
-        <td>
-          <div class="action-controls">
-            <select data-project-branch-select="1" data-project-id="${project.id}" data-current-branch="${branch}" aria-label="Choose replacement branch for ${project.id}">
-              <option>Loading...</option>
-            </select>
-            <button data-toggle-pause="1" data-project-id="${project.id}" data-current-branch="${branch}" data-paused="${pausedSet.has(monitorEntryKey(project.id, branch)) ? "1" : "0"}">${pausedSet.has(monitorEntryKey(project.id, branch)) ? "Resume" : "Pause"}</button>
-            <button data-remove-project-branch="1" data-project-id="${project.id}" data-current-branch="${branch}">Remove</button>
-          </div>
-        </td>
-      `;
+        <td>${repoIcon(project)}</td>
+        <td><span class="pill ${light}">${light.toUpperCase()}</span></td>
+        <td class="break" title="${escapeHtml(entry.projectName || project.name || project.id)}">${escapeHtml(projectDisplayName(project))}</td>
+        <td class="break" title="${escapeHtml(project.id)}">${escapeHtml(entry.repositoryId || project.repositoryId || project.id)}</td>
+        <td class="break">${escapeHtml(connectionName(project.connectionId))}</td>
+        <td>${escapeHtml(entry.branchDisplay || branch)}</td>
+        <td title="${escapeHtml(entry.error || "")}">${escapeHtml(statusText(entry))}</td>
+        <td><div class="action-controls">${branchControl(project, branch)}${pauseControl(project, branch)}
+          <button data-action="remove" data-project-key="${escapeHtml(projectKey(project))}" data-branch="${escapeHtml(branch)}">Remove</button>
+        </div></td>`;
       elements.projectsTable.appendChild(row);
     }
   }
-
-  wireProjectBranchSelectors(projects);
-
-  for (const button of elements.projectsTable.querySelectorAll("button[data-remove-project-branch]")) {
-    button.addEventListener("click", async () => {
-      const projectId = String(button.dataset.projectId || "").trim();
-      const currentBranch = String(button.dataset.currentBranch || "").trim();
-      if (!projectId || !currentBranch) {
-        return;
-      }
-
-      const project = (appState && appState.config && appState.config.projects || []).find((item) => item.id === projectId);
-      const existingBranches = project && Array.isArray(project.branches) ? project.branches.slice() : [];
-      const remaining = existingBranches.filter((branch) => branch !== currentBranch);
-
-      if (remaining.length === 0) {
-        await window.monitorApi.removeProject(projectId);
-      } else {
-        await window.monitorApi.setProjectBranches({ id: projectId, branches: remaining });
-      }
-
-      await refreshState();
-    });
-  }
-
-  for (const button of elements.projectsTable.querySelectorAll("button[data-toggle-pause]")) {
-    button.addEventListener("click", async () => {
-      const projectId = String(button.dataset.projectId || "").trim();
-      const branch = String(button.dataset.currentBranch || "").trim();
-      const currentlyPaused = String(button.dataset.paused || "0") === "1";
-      if (!projectId || !branch) {
-        return;
-      }
-
-      button.disabled = true;
-      try {
-        await window.monitorApi.setBranchPaused({ id: projectId, branch, paused: !currentlyPaused });
-        await refreshState();
-      } finally {
-        button.disabled = false;
-      }
-    });
-  }
+  if (!projects.length) elements.projectsTable.innerHTML = '<tr><td colspan="8">No projects configured yet.</td></tr>';
+  fillBranchSelectors(elements.projectsTable);
 }
 
 function renderStatuses(entries) {
   elements.statusTable.innerHTML = "";
-
-  if (!entries || entries.length === 0) {
-    const row = document.createElement("tr");
-    row.innerHTML = `<td colspan="8">No project branches to monitor.</td>`;
-    elements.statusTable.appendChild(row);
-    return;
-  }
-
-  const pausedSet = pausedEntrySet();
-
-  for (const entry of entries.slice().sort((a, b) => `${a.projectId}:${a.branch}`.localeCompare(`${b.projectId}:${b.branch}`))) {
-    const row = document.createElement("tr");
+  for (const entry of entries.slice().sort((a, b) => `${a.connectionName}:${a.projectId}:${a.branch}`.localeCompare(`${b.connectionName}:${b.projectId}:${b.branch}`))) {
     const light = statusToLight(entry.pipelineStatus);
-    const ongoing = entry.isOngoing ? " (ongoing)" : "";
-    const details = entry.isPaused
-      ? "Monitoring paused"
-      : entry.error
-      ? `Error: ${entry.error}`
-      : entry.pipelineWebUrl
-        ? `<a href="${entry.pipelineWebUrl}" target="_blank" rel="noreferrer">Pipeline #${entry.pipelineId || "?"}</a>`
-        : "No pipeline found";
-
+    const reference = { connectionId: entry.connectionId, id: entry.projectId };
+    const row = document.createElement("tr");
+    const safeUrl = /^https?:\/\//i.test(entry.pipelineWebUrl || "") ? escapeHtml(entry.pipelineWebUrl) : "";
+    const details = entry.isPaused ? "Monitoring paused" : entry.error ? `Error: ${escapeHtml(entry.error)}`
+      : safeUrl ? `<a href="${safeUrl}" target="_blank" rel="noreferrer">${entry.provider === "github" ? "Actions run" : "Pipeline"} #${escapeHtml(entry.pipelineId || "?")}</a>` : "No pipeline found";
     row.innerHTML = `
+      <td>${repoIcon(entry)}</td>
       <td><span class="pill ${light}">${light.toUpperCase()}</span></td>
-      <td class="break">${entry.projectName || "-"}</td>
-      <td class="break">${entry.projectId}</td>
-      <td>
-        <select data-status-branch-select="1" data-project-id="${entry.projectId}" data-current-branch="${entry.branch}" aria-label="Change monitored branch for ${entry.projectId}">
-          <option>${entry.branchDisplay || entry.branch}</option>
-        </select>
-      </td>
-      <td>${entry.pipelineStatus || "unknown"}${ongoing}</td>
-      <td>${entry.updatedAt ? new Date(entry.updatedAt).toLocaleString() : "-"}</td>
-      <td><button data-status-toggle-pause="1" data-project-id="${entry.projectId}" data-current-branch="${entry.branch}" data-paused="${pausedSet.has(monitorEntryKey(entry.projectId, entry.branch)) ? "1" : "0"}">${pausedSet.has(monitorEntryKey(entry.projectId, entry.branch)) ? "Resume" : "Pause"}</button></td>
-      <td class="break">${details}</td>
-    `;
+      <td class="break" title="${escapeHtml(entry.projectName || entry.projectId)}">${escapeHtml(projectName(entry, appState.config.ui.showFullPath))}</td>
+      <td class="break" title="${escapeHtml(entry.projectId)}">${escapeHtml(entry.repositoryId || entry.projectId)}</td>
+      <td class="break">${escapeHtml(connectionName(entry.connectionId))}</td>
+      <td>${branchControl(reference, entry.branch)}${entry.branchDisplay !== entry.branch ? `<div class="subnote">${escapeHtml(entry.branchDisplay)}</div>` : ""}</td>
+      <td>${escapeHtml(statusText(entry))}</td>
+      <td>${entry.updatedAt ? escapeHtml(new Date(entry.updatedAt).toLocaleString()) : "-"}</td>
+      <td>${pauseControl(reference, entry.branch)}</td>
+      <td class="break">${details}</td>`;
     elements.statusTable.appendChild(row);
   }
+  if (!entries.length) elements.statusTable.innerHTML = '<tr><td colspan="10">No project branches to monitor.</td></tr>';
+  fillBranchSelectors(elements.statusTable);
+}
 
-  wireStatusBranchSelectors((appState && appState.config && appState.config.projects) || []);
+function renderConnectionForm() {
+  const connection = appState.config.connections.find((item) => item.id === elements.connectionSelect.value);
+  elements.connectionName.value = connection?.name || "";
+  elements.connectionProvider.value = connection?.provider || "gitlab";
+  elements.connectionOwner.value = connection?.owner || "";
+  elements.connectionOwnerFields.hidden = elements.connectionProvider.value !== "github";
+  elements.apiBaseInput.value = connection?.apiBaseUrl || "https://gitlab.com/api/v4";
+  elements.connectionEnv.value = connection ? connection.envToken : "TOKEN";
+  elements.tokenInput.value = "";
+  elements.clearTokenInput.checked = false;
+  elements.removeConnectionBtn.disabled = !connection;
+  elements.connectionTokenState.textContent = connection
+    ? `Token active: ${connection.hasToken ? "Yes" : "No"} · source: ${connection.tokenSource}. Blank token keeps the saved value on the same server.`
+    : "New connection: token is optional for public repositories.";
+}
 
-  for (const button of elements.statusTable.querySelectorAll("button[data-status-toggle-pause]")) {
-    button.addEventListener("click", async () => {
-      const projectId = String(button.dataset.projectId || "").trim();
-      const branch = String(button.dataset.currentBranch || "").trim();
-      const currentlyPaused = String(button.dataset.paused || "0") === "1";
-      if (!projectId || !branch) {
-        return;
-      }
-
-      button.disabled = true;
-      try {
-        await window.monitorApi.setBranchPaused({ id: projectId, branch, paused: !currentlyPaused });
-        await refreshState();
-      } finally {
-        button.disabled = false;
-      }
-    });
+function renderConnections(connections) {
+  const signature = JSON.stringify(connections);
+  if (signature === renderedConnectionState) return;
+  const firstRender = !renderedConnectionState;
+  renderedConnectionState = signature;
+  for (const select of [elements.connectionSelect, elements.projectConnection]) {
+    const previous = select.value;
+    select.replaceChildren();
+    if (select === elements.connectionSelect) select.add(new Option("New connection…", ""));
+    for (const connection of connections) select.add(new Option(`${connection.name} (${connection.provider})`, connection.id));
+    if (connections.some((item) => item.id === previous)) select.value = previous;
+    else if (firstRender && connections.length) select.value = connections[0].id;
   }
+  elements.submitProjectBtn.disabled = !connections.length;
+  elements.loadBranchesBtn.disabled = !connections.length;
+  renderConnectionForm();
+  syncRepositoryBrowser();
 }
 
 function renderState(payload) {
   appState = payload;
-  const { config, entries, generatedAt, hasToken, tokenSource, hasEnvToken, autoLaunchSupported, updateOffer } = payload;
-
-  elements.apiBaseInput.value = config.gitlab.apiBaseUrl;
-  elements.pollIntervalInput.value = String(config.pollIntervalSec);
+  const { config, entries, generatedAt, autoLaunchSupported, updateOffer } = payload;
+  renderConnections(config.connections);
+  if (document.activeElement !== elements.pollIntervalInput) elements.pollIntervalInput.value = String(config.pollIntervalSec);
+  elements.showFullPath.checked = config.ui.showFullPath;
+  const aggregate = payload.aggregate || "gray";
+  elements.overallStatus.className = `pill ${aggregate}`;
+  elements.overallStatus.textContent = `Overall: ${aggregate.toUpperCase()}`;
   elements.launchOnStartupInput.checked = Boolean(config.ui && config.ui.launchOnStartup);
-  elements.updatePathInput.value = String((config.ui && config.ui.updatePath) || "");
+  if (document.activeElement !== elements.updatePathInput) elements.updatePathInput.value = String((config.ui && config.ui.updatePath) || "");
   elements.launchOnStartupInput.disabled = !autoLaunchSupported;
   elements.saveStartupBtn.disabled = !autoLaunchSupported;
   elements.startupSupportNote.textContent = autoLaunchSupported
     ? ""
     : "Auto launch is available in packaged builds on macOS and Windows.";
-  elements.tokenActive.textContent = hasToken ? "Yes" : "No";
-  elements.tokenSource.textContent = tokenSource || "none";
-  elements.envTokenFound.textContent = hasEnvToken ? "Yes" : "No";
   elements.lastUpdate.textContent = generatedAt ? new Date(generatedAt).toLocaleString() : "-";
   renderUpdateOffer(updateOffer);
 
@@ -1077,16 +1072,77 @@ elements.refreshBtn.addEventListener("click", async () => {
   await refreshState();
 });
 
-elements.saveTokenBtn.addEventListener("click", async () => {
-  await window.monitorApi.setToken(elements.tokenInput.value);
+elements.connectionSelect.addEventListener("change", renderConnectionForm);
+elements.connectionProvider.addEventListener("change", () => {
+  elements.connectionOwnerFields.hidden = elements.connectionProvider.value !== "github";
+  elements.apiBaseInput.value = elements.connectionProvider.value === "github"
+    ? "https://api.github.com" : "https://gitlab.com/api/v4";
+  elements.connectionEnv.value = elements.connectionProvider.value === "github" ? "GITHUB_TOKEN" : "TOKEN";
+});
+elements.connectionForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  elements.appError.hidden = true;
+  const selected = elements.connectionSelect.value;
+  const result = await window.monitorApi.saveConnection({
+    id: selected, name: elements.connectionName.value, provider: elements.connectionProvider.value,
+    owner: elements.connectionOwner.value,
+    apiBaseUrl: elements.apiBaseInput.value, token: elements.tokenInput.value,
+    clearToken: elements.clearTokenInput.checked, envToken: elements.connectionEnv.value.trim()
+  });
   elements.tokenInput.value = "";
+  repoBranchesCache.clear();
+  syncRepositoryBrowser(true);
+  await refreshState();
+  elements.connectionSelect.value = selected || result.connections.at(-1).id;
+  renderConnectionForm();
+});
+elements.removeConnectionBtn.addEventListener("click", async () => {
+  elements.appError.hidden = true;
+  await window.monitorApi.removeConnection(elements.connectionSelect.value);
+  repoBranchesCache.clear();
+  await refreshState();
+});
+elements.showFullPath.addEventListener("change", async () => {
+  await window.monitorApi.setShowFullPath(elements.showFullPath.checked);
   await refreshState();
 });
 
-elements.saveApiBtn.addEventListener("click", async () => {
-  await window.monitorApi.setApiBaseUrl(elements.apiBaseInput.value);
-  await refreshState();
-});
+for (const table of [elements.projectsTable, elements.statusTable]) {
+  table.addEventListener("change", async (event) => {
+    const select = event.target.closest("select[data-branch-select]");
+    if (!select) return;
+    const reference = referenceFromKey(select.dataset.projectKey);
+    const project = appState.config.projects.find((item) => projectKey(item) === projectKey(reference));
+    const branches = [...new Set(project.branches.map((branch) => branch === select.dataset.currentBranch ? select.value : branch))];
+    select.disabled = true;
+    try {
+      await window.monitorApi.setProjectBranches({ ...reference, branches });
+      await refreshState();
+    } finally {
+      select.disabled = false;
+    }
+  });
+  table.addEventListener("click", async (event) => {
+    const button = event.target.closest("button[data-action]");
+    if (!button) return;
+    const reference = referenceFromKey(button.dataset.projectKey);
+    const branch = button.dataset.branch;
+    button.disabled = true;
+    try {
+      if (button.dataset.action === "pause") {
+        await window.monitorApi.setBranchPaused({ ...reference, branch, paused: button.dataset.paused !== "true" });
+      } else {
+        const project = appState.config.projects.find((item) => projectKey(item) === projectKey(reference));
+        const remaining = project.branches.filter((item) => item !== branch);
+        if (remaining.length) await window.monitorApi.setProjectBranches({ ...reference, branches: remaining });
+        else await window.monitorApi.removeProject(reference);
+      }
+      await refreshState();
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
 
 elements.savePollBtn.addEventListener("click", async () => {
   await window.monitorApi.setPollInterval(Number(elements.pollIntervalInput.value));
@@ -1126,6 +1182,7 @@ elements.addProjectForm.addEventListener("submit", async (event) => {
   const selectedBranch = String(elements.projectBranchesInput.value || "").trim();
 
   const payload = {
+    connectionId: elements.projectConnection.value,
     id: elements.projectIdInput.value,
     branches: [selectedBranch || "main"]
   };
@@ -1133,7 +1190,8 @@ elements.addProjectForm.addEventListener("submit", async (event) => {
   await window.monitorApi.addProject(payload);
 
   elements.projectIdInput.value = "";
-  elements.projectBranchesInput.innerHTML = "";
+  elements.repositorySelect.value = "";
+  resetAddBranches();
   elements.submitProjectBtn.textContent = "Add";
   await refreshState();
 });
@@ -1143,9 +1201,29 @@ elements.loadBranchesBtn.addEventListener("click", async () => {
   if (!projectId) {
     return;
   }
-  await loadBranchesForProject(projectId, []);
+  await loadBranchesForProject({ id: projectId, connectionId: elements.projectConnection.value });
 });
 
+function resetAddBranches(branch = "main") {
+  elements.projectBranchesInput.replaceChildren(new Option(branch, branch));
+}
+elements.projectConnection.addEventListener("change", () => {
+  elements.projectIdInput.value = "";
+  resetAddBranches();
+  syncRepositoryBrowser();
+});
+elements.projectIdInput.addEventListener("input", () => {
+  elements.repositorySelect.value = "";
+  resetAddBranches();
+});
+elements.loadRepositoriesBtn.addEventListener("click", loadRepositories);
+elements.repositorySelect.addEventListener("change", async () => {
+  const repo = discoveredRepositories.find((item) => item.id === elements.repositorySelect.value);
+  if (!repo) return;
+  elements.projectIdInput.value = repo.id;
+  resetAddBranches(repo.defaultBranch || "main");
+  await loadBranchesForProject({ id: repo.id, connectionId: elements.projectConnection.value }, repo.defaultBranch);
+});
 elements.repoProjectSelect.addEventListener("change", async () => {
   await updateRepoBranchSelect();
   elements.branchTreeGraph.textContent = "Project changed. Click Load Branch Tree.";
@@ -1165,7 +1243,7 @@ elements.loadTreeBtn.addEventListener("click", async () => {
   elements.loadTreeBtn.textContent = "Loading...";
 
   try {
-    const result = await window.monitorApi.listBranches(projectId);
+    const result = await window.monitorApi.listBranches(referenceFromKey(projectId));
     const allBranches = result.branches || [];
     let filteredBranches = allBranches;
 
@@ -1204,7 +1282,7 @@ elements.loadGraphBtn.addEventListener("click", async () => {
   elements.loadGraphBtn.textContent = "Loading...";
 
   try {
-    const result = await window.monitorApi.getCommitGraph({ projectId, limit, branch: selectedBranch });
+    const result = await window.monitorApi.getCommitGraph({ ...referenceFromKey(projectId), limit, branch: selectedBranch });
 
     const commitIds = new Set((result.commits || []).map((commit) => commit.id));
     const matchedMergeRequests = (result.mergedMergeRequests || []).filter((mr) =>

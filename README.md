@@ -2,7 +2,8 @@
 
 GitLab Status Monitor is a lightweight tray/status-menu desktop app for macOS, Windows, and Linux.
 
-It monitors one or multiple GitLab projects and branches, then displays a traffic-light status:
+It monitors GitLab pipelines and GitHub Actions runs across repositories, branches,
+and server instances, then displays a traffic-light status:
 - `green` for successful pipelines
 - `yellow` for running/pending pipelines
 - `red` for failed/canceled pipelines
@@ -12,6 +13,12 @@ It monitors one or multiple GitLab projects and branches, then displays a traffi
 
 - Runs in tray/status menu with an aggregated traffic light.
 - Optional expanded tray mode shows one entry per configured project branch.
+- Repository icons appear to the left of the traffic light in the tray menu and dashboard.
+  Resolution order: the project's own avatar, then a matching `assets/*icon.png`
+  file in the repository, then the GitLab/GitHub provider logo. GitHub owner/profile
+  pictures are **not** repository icons and are never used.
+- Toggle **Show full repository path** in the dashboard or tray menu to switch
+  between namespace/path and repository name. ID, branch and status remain visible.
 - Dashboard window shows:
   - project name and project ID for configured entries
   - all configured branches
@@ -19,7 +26,7 @@ It monitors one or multiple GitLab projects and branches, then displays a traffi
   - ongoing pipelines marker
   - API errors (if any)
 - Supports add/update/remove for monitored projects.
-- Supports branch selection from dropdown menus loaded directly from GitLab.
+- Supports branch selection from dropdown menus loaded from the selected provider.
 - Supports monitoring the same project on multiple branches at the same time.
 - Supports monitoring `latest` pipeline (across all branches) per project.
 - Includes per-project branch dropdown in the list to immediately switch monitored branch.
@@ -31,7 +38,11 @@ It monitors one or multiple GitLab projects and branches, then displays a traffi
 - Commit Graph includes `Copy SVG` and `Download SVG` to export the exact rendered graph for troubleshooting.
 - Dashboard is split into app tabs: `Main` (status and branch switching), `Configuration`, and `Repository Views`.
 - Monitored project management is in `Configuration`; `Main` focuses on live status and direct branch switching from the status table.
-- Supports a saved token and environment fallback (`TOKEN` or `GITLAB_TOKEN`) and displays token source state.
+- Supports multiple named GitLab/GitHub connections, each with a separate token and
+  optional environment-variable fallback, and displays token presence/source.
+- GitHub connections can browse repositories for a user/organization or the
+  authenticated account, including accessible private repositories.
+- Shows the current status and repository icon in both Main and Monitored Projects.
 
 ## Tech stack
 
@@ -61,26 +72,128 @@ npm run start
 
 ## Configuration
 
-The app persists config in Electron `userData` as `config.json`.
+The app persists config in Electron `userData` as `config.json`. Existing single-server
+GitLab configurations (including paused branches and token settings) migrate
+automatically to a default connection when loaded; the new format is saved on the
+next configuration change.
 
 Defaults:
 - API base URL: `https://gitlab.com/api/v4`
 - Poll interval: `60` seconds (minimum `15`)
 
-Project id format:
-- Numeric GitLab project ID, or
-- Path format `group/project` (URL-encoded by the app)
+### Connections and repositories
 
-Token resolution order:
-1. Saved token in app config
-2. `TOKEN` environment variable
-3. `GITLAB_TOKEN` environment variable
+1. In **Configuration → Connections**, select **New connection…**, choose GitLab
+   or GitHub, and enter a name, server/API URL and optional token.
+   **Connection name** is a display label only; it is not used in API requests.
+2. For GitHub, set **GitHub account / organization** to e.g. `Y0daman`. Save the
+   connection, then choose it in **Monitored Projects** and click **List GitHub
+   Repositories**. Choose a repository; its path and default branch are filled in.
+   Click **Add** to monitor it. No manually entered repository path is needed.
+3. Manual entry is still available:
+   - GitLab: numeric project ID or `group/subgroup/project`.
+   - GitHub: `owner/repository`.
+   Load branches, choose a branch (or `latest` across all branches), and add it.
+
+Leave the GitHub account field blank with a token to list repositories that token
+can access (owned, collaborator and organization repositories). Setting an account
+filters discovery to that owner; it does not restrict already monitored projects.
+For your own account, authenticated discovery includes private repositories allowed
+by the token. Organization discovery also includes accessible private repositories.
+For a different user's account, GitHub's user-repositories endpoint only lists
+public repositories. Without a token, discovery is limited to public repositories
+and GitHub's unauthenticated API rate limit.
+
+Supported API URLs:
+- GitLab.com: `https://gitlab.com/api/v4`; self-hosted GitLab: `https://gitlab.example/api/v4`
+  (including installations under a subpath).
+- GitHub.com: `https://api.github.com` (`https://github.com` also works).
+- GitHub Enterprise Server: `https://github.example/api/v3`.
+
+You can add multiple connections to the **same server with different tokens** and
+assign different repositories to them. Repository/branch identities, pauses,
+branch lists and removal actions are scoped to the connection, so identical
+project IDs on different instances do not collide. Remove a connection's
+repositories before deleting the connection or changing its provider.
+
+GitLab tokens need read access to the project API (e.g. `read_api`). Fine-grained
+GitHub tokens need repository **Actions: read** and **Contents: read** permissions;
+organization SSO may also require authorization. Public repositories can work
+without a token, subject to API rate limits.
+
+The repository picker shows whether authentication is active and which token
+source is used. **Your github.com browser login is not shared with the app.**
+Without a token, only public repositories are visible. For private repos:
+- Export `GITHUB_TOKEN` before starting the app, or enter a saved Personal Access
+  Token in the password field.
+- Fine-grained tokens must include the intended resource owner and **all** desired
+  repositories (choose "All repositories" or add each missing repo), with
+  **Actions: read** and **Contents: read** for monitoring and icon/branch access.
+- Classic tokens need the `repo` scope for private repositories.
+- Authorize organization SSO when required. Pagination follows GitHub's `Link`
+  headers, including short pages caused by filtering.
+
+GitHub status represents the **most recent Actions workflow run**, not an aggregate
+of all workflows/check suites on a commit. GitHub supports branches and commit
+graphs; merge-request decorations are currently GitLab-only.
+
+Each connection resolves its saved token first, then its configured environment
+variable. Defaults are **`TOKEN` for GitLab** and **`GITHUB_TOKEN` for GitHub**;
+different keys can still use distinct variables such as `WORK_GITLAB_TOKEN`.
+Only the migrated default GitLab connection retains the historical
+`TOKEN` → `GITLAB_TOKEN` fallback. Configuration v3 migrates previously unset
+environment fields to these provider defaults. Clearing the field in v3 disables
+environment fallback for that connection.
+
+The environment field takes a **variable name, not a token value**. Recognized
+tokens accidentally entered there are rejected on save; older misplaced values
+are ignored and replaced with the provider's standard variable name on load.
+Tokens themselves belong in the password field or environment. Variables must be
+available to the **app process**: apps opened from Finder generally do not inherit
+variables exported in a terminal. To use terminal variables, start with `npm start`
+from that terminal.
+
+Leaving the token field blank keeps the saved token on the same server; use
+**Remove saved token** to clear it. Changing server/provider clears the old saved
+token unless a new token is supplied.
+
+Tokens are stored **locally in plaintext** in `config.json` (owner-only permissions
+on supported filesystems), not in this repository. Do not share that file. Saved
+tokens are never returned to the dashboard or included in API error response
+previews; only token presence/source is exposed.
+
+### Repository icons
+
+1. For GitLab, use the authenticated project-avatar API, including its signed
+   upload/CDN redirects. Tokens are **never forwarded to the CDN**, and cannot be
+   regained after leaving the API origin.
+2. If the project avatar is missing, inaccessible or cannot be decoded, look for
+   PNG files matching `assets/*icon.png` in the default branch. Root `assets/icon.png`
+   is preferred; nested assets directories are also searched on a best-effort,
+   bounded basis. Private files are read through the authenticated repository API.
+3. If neither source yields a valid image, use the matching provider logo.
+
+GitHub has no repository-avatar field in its REST repository response, so it
+starts with repository asset discovery, not the owner's profile photo. Image
+downloads are bounded to 1 MiB and checked by file signature (signed downloads may
+use `application/octet-stream`). Icons are cached per connection **and repository**;
+**Refresh** clears the icon cache. Hover an icon to see its source or asset path.
 
 ## Testing
 
 ```bash
 npm test
 ```
+
+Optional Electron UI/IPC smoke test (requires a graphical desktop):
+
+```bash
+npm run test:ui
+```
+
+This uses isolated temporary config and mocked API responses, not real credentials
+or the running app's settings. Set `MONITOR_UI_SCREENSHOTS=1` to also capture the
+test dashboard/configuration in the printed test-data directory.
 
 ## Build and package
 

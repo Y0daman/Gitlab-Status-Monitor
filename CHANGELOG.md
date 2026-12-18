@@ -2,6 +2,39 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+## [0.2.15] - 2026-12-18
+
+### Added
+- Repository avatars (with matching GitLab/GitHub logo fallbacks) before the traffic light in tray
+  entries and dashboard tables.
+- Shared full-path/short-repository-name preference in the dashboard and tray.
+- Current status in the configured-project list and an overall dashboard light.
+- Named GitLab, GitHub and GitHub Enterprise connections with independent tokens
+  and explicit environment-variable fallbacks.
+- GitHub Actions monitoring, branch selection and commit history support.
+- Separate GitHub account/organization setting and a paginated repository picker
+  that fills in repository paths and default branches, including accessible
+  private repositories.
+- Explicit authentication/source warnings in repository discovery and standard
+  `TOKEN` (GitLab) / `GITHUB_TOKEN` (GitHub) environment-variable defaults.
+- Repository icon fallback through authenticated `assets/*icon.png` discovery
+  before using the provider logo; no GitHub owner-avatar substitution.
+- Automatic migration of existing GitLab settings and connection-scoped repository,
+  branch and pause identities.
+- Provider, migration, credential-isolation and presentation tests, plus an
+  isolated Electron UI/IPC smoke test.
+
+### Security
+- Sanitize every configuration response to the renderer, not just status updates.
+- Bound avatar downloads, block credential-bearing API redirects and avoid
+  including raw API response bodies in errors.
+- Follow signed GitLab upload redirects anonymously, without forwarding or
+  regaining API credentials, and validate image bytes rather than MIME type alone.
+- Reject token values in environment-variable-name fields and repair existing
+  misplaced credentials without exposing them to the dashboard.
+
 ## [0.2.0] - 2026-08-01
 
 ### Changed

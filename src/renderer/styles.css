@@ -148,6 +148,50 @@ button:hover {
   align-items: start;
 }
 
+#add-project-form {
+  grid-template-columns: minmax(180px, 1.5fr) auto minmax(140px, 1fr) auto;
+}
+
+.repository-picker {
+  grid-template-columns: auto minmax(180px, 1fr);
+  align-items: center;
+}
+
+.repo-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  object-fit: contain;
+  vertical-align: middle;
+}
+
+.status-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.error-banner {
+  margin: 0;
+  padding: 12px;
+  border: 1px solid #cc3d32;
+  border-radius: 10px;
+  background: #fff0ef;
+  color: #962e25;
+  overflow-wrap: anywhere;
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+td.break {
+  overflow-wrap: anywhere;
+  min-width: 100px;
+}
+
 .tree-form {
   grid-template-columns: auto;
   justify-content: start;
@@ -370,7 +414,7 @@ td:last-child {
   white-space: nowrap;
 }
 
-#status-table select[data-status-branch-select] {
+#status-table select[data-branch-select] {
   width: 220px;
   margin: 0;
   padding: 6px 8px;
@@ -381,7 +425,13 @@ td:last-child {
     grid-template-columns: 1fr;
   }
 
-  .inline-form {
+  .inline-form,
+  #add-project-form {
     grid-template-columns: 1fr;
+  }
+
+  .app-tabs,
+  .hero {
+    flex-wrap: wrap;
   }
 }

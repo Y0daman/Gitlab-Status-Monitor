@@ -1,16 +1,17 @@
 {
   "name": "gitlab-status-monitor",
-  "version": "0.1.22",
-  "description": "Tray application for monitoring GitLab pipeline status with traffic lights",
+  "version": "0.2.15",
+  "description": "Tray application for monitoring GitLab pipelines and GitHub Actions with traffic lights",
   "main": "src/main.js",
   "author": {
-    "name": "Jimmy Ahs",
+    "name": "Jimmy Nichols",
     "email": "jimmyahs@gmail.com"
   },
   "license": "MIT",
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/config.test.js test/status.test.js",
+    "test": "node --test test/config.test.js test/status.test.js test/providers.test.js test/presentation.test.js",
+    "test:ui": "electron test/electron-smoke.cjs",
     "bump:build-version": "npm version patch --no-git-tag-version",
     "build": "npm run bump:build-version && scripts/build-staged.sh --publish never",
     "build:mac": "npm run bump:build-version && scripts/build-staged.sh --mac dmg pkg --publish never",
@@ -67,7 +68,7 @@
       ]
     },
     "linux": {
-      "maintainer": "Jimmy Ahs <jimmyahs@gmail.com>",
+      "maintainer": "Jimmy Nichols <jimmyahs@gmail.com>",
       "icon": "build/icon.png",
       "target": [
         {
