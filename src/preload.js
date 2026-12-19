@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld("monitorApi", {
   setPollInterval: (intervalSec) => ipcRenderer.invoke("config:set-poll-interval", intervalSec),
   setLaunchOnStartup: (enabled) => ipcRenderer.invoke("config:set-launch-on-startup", enabled),
   setUpdatePath: (updatePath) => ipcRenderer.invoke("config:set-update-path", updatePath),
+  setUpdateSource: (source) => ipcRenderer.invoke("config:set-update-source", source),
   addProject: (payload) => ipcRenderer.invoke("config:add-project", payload),
   setProjectBranches: (payload) => ipcRenderer.invoke("config:set-project-branches", payload),
   setBranchPaused: (payload) => ipcRenderer.invoke("config:set-branch-paused", payload),

@@ -44,6 +44,14 @@ const elements = {
   saveUpdatePathBtn: document.getElementById("save-update-path-btn"),
   checkUpdateBtn: document.getElementById("check-update-btn"),
   installUpdateBtn: document.getElementById("install-update-btn"),
+  appVersion: document.getElementById("app-version"),
+  currentVersion: document.getElementById("current-version"),
+  githubVersion: document.getElementById("github-version"),
+  githubReleaseLink: document.getElementById("github-release-link"),
+  updateSource: document.getElementById("update-source"),
+  localUpdateControls: document.getElementById("local-update-controls"),
+  localUpdateVersion: document.getElementById("local-update-version"),
+  updateProgress: document.getElementById("update-progress"),
   loadBranchesBtn: document.getElementById("load-branches-btn"),
   submitProjectBtn: document.getElementById("submit-project-btn"),
   tokenInput: document.getElementById("token"),
@@ -88,6 +96,7 @@ let renderedConnectionState = "";
 let repositoryBrowserKey = "";
 let repositoryRequestId = 0;
 let discoveredRepositories = [];
+let updateActionPending = false;
 
 function syncRepositoryBrowser(reset = false) {
   const connection = appState.config.connections.find((item) => item.id === elements.projectConnection.value);
@@ -204,25 +213,47 @@ function pausedEntrySet() {
 
 function renderUpdateOffer(offer) {
   const info = offer || {};
-  if (elements.installUpdateBtn) {
-    elements.installUpdateBtn.disabled = !Boolean(info.available);
-  }
+  const busy = updateActionPending || ["checking", "downloading"].includes(info.status);
+  const github = info.source !== "local";
+  elements.installUpdateBtn.disabled = busy || !info.available || Boolean(info.error);
+  elements.installUpdateBtn.textContent = github ? "Download & Open Installer" : "Open Local Installer";
+  elements.checkUpdateBtn.disabled = busy;
+  elements.updateSource.disabled = busy;
+  elements.saveUpdatePathBtn.disabled = busy;
+  elements.updatePathInput.disabled = busy;
+  elements.localUpdateControls.hidden = github;
+  elements.githubVersion.textContent = info.githubVersion
+    ? `${info.githubVersion}${github && info.status === "error" ? " (last known)" : ""}`
+    : github && info.status === "checking" ? "Checking…" : github && info.error ? "Unavailable" : "Not checked";
+  elements.githubReleaseLink.href = safeHttpUrl(info.githubReleaseUrl) || "https://github.com/Y0daman/Gitlab-Status-Monitor/releases";
+  elements.localUpdateVersion.textContent = !github && info.latestVersion ? info.latestVersion : "Not checked";
+  elements.updateProgress.hidden = info.status !== "downloading";
+  elements.updateProgress.value = Number(info.progress) || 0;
+  let message = "Updates have not been checked yet.";
+  if (info.status === "checking") message = "Checking for updates…";
+  else if (info.status === "downloading") message = `Downloading and verifying installer: ${info.progress || 0}%`;
+  else if (info.error) message = `Update error: ${info.error}`;
+  else if (info.status === "opened") message = "Installer opened. Complete installation, then restart the app.";
+  else if (info.status === "downloaded") message = `AppImage downloaded: ${info.filePath}. Quit the app and replace your existing AppImage manually.`;
+  else if (info.available) message = `Update available: ${info.latestVersion} (${info.fileName})`;
+  else if (info.latestVersion) message = "No newer version available.";
+  else if (info.status === "ready") message = "No compatible installer found in the local folder.";
+  elements.updateStatus.textContent = message;
+}
 
-  if (!elements.updateStatus) {
-    return;
+async function runUpdateAction(action) {
+  updateActionPending = true;
+  renderUpdateOffer(appState.updateOffer);
+  let error;
+  try {
+    await action();
+  } catch (failure) {
+    error = failure.message || "Update operation failed";
+  } finally {
+    updateActionPending = false;
+    await refreshState();
   }
-
-  if (info.available) {
-    elements.updateStatus.textContent = `Update available: ${info.latestVersion} (${info.fileName || "installer"})`;
-    return;
-  }
-
-  if (info.error) {
-    elements.updateStatus.textContent = `Update check error: ${info.error}`;
-    return;
-  }
-
-  elements.updateStatus.textContent = "No newer installer found in update path.";
+  if (error) elements.updateStatus.textContent = `Update error: ${error}`;
 }
 
 function renderBranchTreeSvg(branches) {
@@ -1079,6 +1110,10 @@ function renderState(payload) {
   renderConnections(config.connections);
   if (document.activeElement !== elements.pollIntervalInput) elements.pollIntervalInput.value = String(config.pollIntervalSec);
   elements.showFullPath.checked = config.ui.showFullPath;
+  const version = payload.appVersion || updateOffer?.currentVersion || "Unknown";
+  elements.appVersion.textContent = `Version ${version}${payload.isPackaged === false ? " (development)" : ""}`;
+  elements.currentVersion.textContent = version;
+  elements.updateSource.value = config.ui.updateSource;
   elements.jobDisplay.value = config.ui.jobDisplay;
   document.querySelectorAll("th[data-jobs-column]").forEach((header) => { header.hidden = config.ui.jobDisplay === "off"; });
   const aggregate = payload.aggregate || "gray";
@@ -1205,25 +1240,19 @@ elements.saveStartupBtn.addEventListener("click", async () => {
 });
 
 elements.saveUpdatePathBtn.addEventListener("click", async () => {
-  await window.monitorApi.setUpdatePath(elements.updatePathInput.value);
-  await refreshState();
+  await runUpdateAction(() => window.monitorApi.setUpdatePath(elements.updatePathInput.value));
+});
+
+elements.updateSource.addEventListener("change", async () => {
+  await runUpdateAction(() => window.monitorApi.setUpdateSource(elements.updateSource.value));
 });
 
 elements.checkUpdateBtn.addEventListener("click", async () => {
-  const offer = await window.monitorApi.checkUpdate();
-  renderUpdateOffer(offer);
-  await refreshState();
+  await runUpdateAction(() => window.monitorApi.checkUpdate());
 });
 
 elements.installUpdateBtn.addEventListener("click", async () => {
-  const result = await window.monitorApi.installUpdate();
-  if (!result || !result.ok) {
-    const message = result && result.message ? result.message : "Failed to launch installer";
-    elements.updateStatus.textContent = `Install failed: ${message}`;
-    return;
-  }
-
-  elements.updateStatus.textContent = `Installer launched: ${result.filePath}`;
+  await runUpdateAction(() => window.monitorApi.installUpdate());
 });
 
 elements.addProjectForm.addEventListener("submit", async (event) => {

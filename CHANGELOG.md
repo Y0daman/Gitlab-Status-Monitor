@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.17] - 2026-12-19
+
+### Added
+- Current application version in the dashboard header and update settings, plus
+  the latest stable GitHub version and release-page link.
+- GitHub release updates with OS/architecture-specific installer selection,
+  download progress, size/SHA-256 verification and explicit OS-installer launch.
+- Saved GitHub/local-folder update-source preference; existing local paths remain
+  available, while GitHub is the default for new and existing configurations.
+- Cached, nonblocking release checks with clear offline/rate-limit/unsupported
+  platform errors and no downgrade offers.
+
+### Fixed
+- Left-align the dashboard with a small fixed gutter and use the available window
+  width. Wide tables scroll inside their own containers instead of pushing the
+  page header, forms and controls outside the viewport.
+
 ## [0.2.16] - 2026-12-19
 
 ### Added

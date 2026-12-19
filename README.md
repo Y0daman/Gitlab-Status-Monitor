@@ -31,6 +31,8 @@ and server instances, then displays a traffic-light status:
 - Supports monitoring `latest` pipeline (across all branches) per project.
 - Includes per-project branch dropdown in the list to immediately switch monitored branch.
 - Includes startup option to auto-launch with OS login in packaged apps (macOS/Windows).
+- Shows the running application version in the header and **Configuration → Updates**,
+  alongside the latest stable GitHub release version and a link to its release page.
 - Includes branch visualization tools: hierarchical branch tree and commit graph with branch/merge paths.
 - Repository visualizations are separated into tabs: `Branch Tree` and `Commit Graph`.
 - Repository Views use one shared project selector and color-code branch families for faster branching overview.
@@ -192,6 +194,34 @@ starts with repository asset discovery, not the owner's profile photo. Image
 downloads are bounded to 1 MiB and checked by file signature (signed downloads may
 use `application/octet-stream`). Icons are cached per connection **and repository**;
 **Refresh** clears the icon cache. Hover an icon to see its source or asset path.
+
+### Application updates
+
+The header and **Configuration → Updates** show the currently running application
+version. The GitHub version comes from the latest stable published release of
+[`Y0daman/Gitlab-Status-Monitor`](https://github.com/Y0daman/Gitlab-Status-Monitor/releases);
+equal/older releases are displayed but never offered as a downgrade.
+
+- **GitHub Releases** is the default update source. Checks run independently of
+  pipeline polling, at startup and at most every 30 minutes. **Check for Update**
+  forces a fresh check. Public release requests do not use monitoring tokens.
+- **Download & Open Installer** rechecks the release, selects the package matching
+  your OS/CPU, downloads it into the app's local `userData/updates` folder, and
+  verifies its size and GitHub-provided SHA-256 digest before opening it.
+  Downloads are HTTPS-only with a GitHub release-CDN redirect allowlist. Failed
+  or corrupt downloads are not opened.
+- macOS prefers a signed PKG (DMG fallback); Windows uses the EXE installer.
+  Complete the OS installer and restart the app. There is no silent install,
+  automatic quit/restart or replacement of a running app.
+- Linux AppImages are downloaded and revealed in the file manager, **not executed
+  as installers**. Quit and replace your existing AppImage manually. A DEB is
+  used if the release has no AppImage for the supported architecture.
+- **Local installer folder** retains the existing local-folder update option;
+  saved paths are preserved when switching sources. It filters installers by OS
+  and architecture. Local files are user-managed, not GitHub-digest verified.
+- Rate limits, offline checks, missing architecture assets and download/launch
+  failures are shown explicitly. A failed check is not reported as "up to date";
+  the last known GitHub version is marked as such.
 
 ## Testing
 

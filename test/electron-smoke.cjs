@@ -3,10 +3,12 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
-const { app, Menu, nativeImage } = require("electron");
+const { app, Menu, nativeImage, shell, Notification } = require("electron");
+const { createHash } = require("node:crypto");
 const { normalizeConfig } = require("../src/lib/config");
 const { projectKey, monitorEntryKey } = require("../src/lib/presentation");
 const { createFallbackIcon } = require("../src/lib/repository-icons");
+const { installerNames, LATEST_RELEASE_API, RELEASES_URL } = require("../src/lib/updater");
 
 // Never let a developer's real exported credentials enter mocked API assertions.
 process.env.TOKEN = "fake-env-gl-token";
@@ -14,6 +16,7 @@ process.env.GITHUB_TOKEN = "fake-gh-token";
 delete process.env.GITLAB_TOKEN;
 
 app.disableHardwareAcceleration();
+Notification.isSupported = () => false;
 let stage = "startup";
 const watchdog = setTimeout(() => {
   console.error(`Electron smoke timed out during ${stage}`);
@@ -49,8 +52,38 @@ async function run() {
   let discoveryGate;
   let discoveryStarted;
   let jobRequests = 0;
+  const installerBytes = Buffer.from("fake UI test installer; never execute");
+  const openedInstallers = [];
+  shell.openPath = async (file) => { openedInstallers.push(file); return ""; };
+  shell.showItemInFolder = (file) => { openedInstallers.push(file); };
+  let latestVersion = "99.0.0";
+  let updateCheckError = 0;
+  let updateAssetsMissing = false;
+  let releaseGate;
+  let releaseStarted;
   global.fetch = async (input, options) => {
     const url = new URL(input);
+    const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    if (url.href === LATEST_RELEASE_API) {
+      assert.equal(options.headers.Authorization, undefined);
+      assert.equal(options.headers["PRIVATE-TOKEN"], undefined);
+      if (releaseGate) { releaseStarted(); await releaseGate; }
+      if (updateCheckError) return json({}, updateCheckError);
+      const name = installerNames(latestVersion, process.platform, process.arch)[0];
+      return json({
+        tag_name: latestVersion, draft: false, prerelease: false,
+        assets: updateAssetsMissing ? [] : [{
+          name, state: "uploaded", size: installerBytes.length,
+          digest: `sha256:${createHash("sha256").update(installerBytes).digest("hex")}`,
+          browser_download_url: `https://github.com/Y0daman/Gitlab-Status-Monitor/releases/download/${latestVersion}/${name}`
+        }]
+      });
+    }
+    if (url.origin === "https://github.com" && url.pathname.startsWith("/Y0daman/Gitlab-Status-Monitor/releases/download/")) {
+      assert.equal(options.headers.Authorization, undefined);
+      assert.equal(options.headers["PRIVATE-TOKEN"], undefined);
+      return new Response(installerBytes);
+    }
     if (url.hostname === "uploads.test") {
       assert.equal(options.headers["PRIVATE-TOKEN"], undefined);
       assert.equal(options.headers.Authorization, undefined);
@@ -62,7 +95,6 @@ async function run() {
         github ? (url.hostname === "ghe.test" ? "Bearer fake-ghe-token" : "Bearer fake-gh-token")
           : url.hostname === "gitlab.test" ? "fake-work-token" : "fake-other-token");
     }
-    const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
     if (url.pathname === "/users/Y0daman") return json({ type: "User" });
     if (url.pathname === "/users/Y0daman/repos") return json([{ id: 1002, full_name: "Y0daman/public", default_branch: "main" }]);
     if (url.pathname === "/user") return json({ login: "Y0daman" });
@@ -151,6 +183,82 @@ async function run() {
   assert.equal(await evaluate("document.querySelector('#status-table img[title=\"GitLab: assets/app-icon.png\"]').naturalWidth > 0"), true);
   assert.equal(await evaluate("document.querySelector('#status-table tools') === null"), true);
   assert.equal(await evaluate("document.querySelector('#projects-table').textContent.includes('running (ongoing)')"), true);
+
+  stage = "GitHub versions and updater";
+  await evaluate("runUpdateAction(() => window.monitorApi.checkUpdate())");
+  const currentVersion = require("../package.json").version;
+  state = await evaluate("window.monitorApi.getState()");
+  assert.equal(state.appVersion, currentVersion);
+  assert.equal(state.updateOffer.currentVersion, currentVersion);
+  assert.equal(await evaluate("elements.appVersion.textContent.includes(appState.appVersion)"), true);
+  assert.equal(await evaluate("elements.currentVersion.textContent"), currentVersion);
+  assert.equal(await evaluate("elements.githubVersion.textContent"), "99.0.0");
+  assert.equal(await evaluate("elements.githubReleaseLink.href"), `${RELEASES_URL}/tag/99.0.0`);
+  assert.equal(await evaluate("elements.localUpdateControls.hidden"), true);
+  assert.equal(await evaluate("elements.installUpdateBtn.disabled"), false);
+  assert.equal(openedInstallers.length, 0);
+  await evaluate(`new Promise((resolve) => {
+    window.updateStates = [];
+    const off = window.monitorApi.onStatusUpdate((state) => {
+      window.updateStates.push(state.updateOffer.status);
+      if (['opened', 'downloaded'].includes(state.updateOffer.status)) { off(); resolve(); }
+    });
+    elements.installUpdateBtn.click();
+  })`);
+  state = await evaluate("window.monitorApi.getState()");
+  assert.equal(openedInstallers.length, 1);
+  assert.equal(path.basename(openedInstallers[0]), installerNames("99.0.0", process.platform, process.arch)[0]);
+  assert.deepEqual(await fs.readFile(openedInstallers[0]), installerBytes);
+  assert.equal(await evaluate("window.updateStates.includes('downloading')"), true);
+  assert.ok(["opened", "downloaded"].includes(state.updateOffer.status));
+
+  stage = "updater errors and no downgrade";
+  updateCheckError = 429;
+  await evaluate("runUpdateAction(() => window.monitorApi.checkUpdate())");
+  assert.equal(await evaluate("elements.updateStatus.textContent.includes('rate-limited')"), true);
+  assert.equal(await evaluate("elements.installUpdateBtn.disabled"), true);
+  assert.equal(await evaluate("elements.currentVersion.textContent"), currentVersion);
+  assert.equal(await evaluate("elements.githubVersion.textContent"), "99.0.0 (last known)");
+  updateCheckError = 0;
+  latestVersion = currentVersion;
+  await evaluate("runUpdateAction(() => window.monitorApi.checkUpdate())");
+  assert.equal(await evaluate("elements.githubVersion.textContent"), currentVersion);
+  assert.equal(await evaluate("elements.updateStatus.textContent"), "No newer version available.");
+  assert.equal(await evaluate("elements.installUpdateBtn.disabled"), true);
+  latestVersion = "99.0.0";
+  updateAssetsMissing = true;
+  await evaluate("runUpdateAction(() => window.monitorApi.checkUpdate())");
+  assert.equal(await evaluate("elements.updateStatus.textContent.includes('No installer')"), true);
+  assert.equal(await evaluate("elements.installUpdateBtn.disabled"), true);
+  updateAssetsMissing = false;
+
+  stage = "slow release check must not block pipeline refresh";
+  let finishReleaseCheck;
+  releaseGate = new Promise((resolve) => { finishReleaseCheck = resolve; });
+  const startedReleaseCheck = new Promise((resolve) => { releaseStarted = resolve; });
+  await evaluate("window.pendingUpdateCheck = window.monitorApi.checkUpdate(); true");
+  await startedReleaseCheck;
+  await evaluate("window.monitorApi.refresh().then(() => refreshState())");
+  assert.equal(await evaluate("appState.entries.length"), 8);
+  assert.equal(await evaluate("appState.updateOffer.status"), "checking");
+  finishReleaseCheck();
+  await evaluate("window.pendingUpdateCheck.then(() => refreshState())");
+  releaseGate = undefined;
+
+  stage = "local updater fallback";
+  const localInstaller = path.join(userData, installerNames("99.0.1", process.platform, process.arch)[0]);
+  await fs.writeFile(localInstaller, installerBytes);
+  await evaluate("runUpdateAction(() => window.monitorApi.setUpdateSource('local'))");
+  assert.equal(await evaluate("elements.localUpdateControls.hidden"), false);
+  assert.equal(await evaluate("elements.localUpdateVersion.textContent"), "99.0.1");
+  assert.equal(await evaluate("elements.githubVersion.textContent"), "99.0.0");
+  assert.equal(JSON.parse(await fs.readFile(path.join(userData, "config.json"), "utf8")).ui.updateSource, "local");
+  const localResult = await evaluate("window.monitorApi.installUpdate()");
+  assert.equal(localResult.ok, true);
+  assert.equal(openedInstallers.at(-1), localInstaller);
+  await evaluate("runUpdateAction(() => window.monitorApi.setUpdateSource('github'))");
+  assert.equal(await evaluate("elements.localUpdateControls.hidden"), true);
+  assert.equal(JSON.parse(await fs.readFile(path.join(userData, "config.json"), "utf8")).ui.updateSource, "github");
 
   // Exercise the real select/change handler, IPC, polling and persisted preference.
   const changeJobDisplay = async (mode) => {
@@ -334,10 +442,81 @@ async function run() {
   assert.equal(state.config.projects.length, 3);
   assert.equal(state.config.connections.length, 3);
 
+  stage = "left-aligned viewport-contained layout";
+  // Chromium defers resize/layout frames for hidden windows. Keep this isolated
+  // window visible without taking focus and wait for committed resize frames.
+  window.showInactive();
+  await evaluate(`(() => {
+    window.layoutSnapshot = structuredClone(appState);
+    const entry = appState.entries.find((item) => item.connectionId === 'work' && item.branch === 'main');
+    entry.projectName = 'group/' + 'long-repository-name/'.repeat(12) + 'repo';
+    entry.branchDisplay = 'feature/' + 'shared-core-branch-with-long-name/'.repeat(12);
+    entry.jobs = Array.from({ length: 20 }, (_, id) => ({
+      id, name: 'Build (' + 'long-matrix-name-'.repeat(12) + id + ')',
+      status: 'success', rawStatus: 'success', completed: true
+    }));
+    entry.jobsLoaded = true;
+    appState.config.ui.jobDisplay = 'bubbles';
+    renderState(appState);
+  })()`);
+  for (const width of [720, 760, 1024, 1280, 1920]) {
+    window.setContentSize(width, 760);
+    await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+    for (const panel of ["panel-main", "panel-config", "panel-repo"]) {
+      stage = `layout ${width}px / ${panel}`;
+      await evaluate(`activateAppTab(${JSON.stringify(panel)})`);
+      const bounds = await evaluate(`(() => {
+        const viewport = document.documentElement.clientWidth;
+        const page = document.querySelector('.page').getBoundingClientRect();
+        const refresh = elements.refreshBtn.getBoundingClientRect();
+        return {
+          viewport, scrollWidth: document.documentElement.scrollWidth,
+          left: page.left, right: page.right, width: page.width,
+          refreshLeft: refresh.left, refreshRight: refresh.right
+        };
+      })()`);
+      assert.equal(bounds.left, 16, `left edge at ${width}px / ${panel}`);
+      assert.ok(Math.abs(bounds.viewport - width) <= 20, `viewport resized to ${width}px`);
+      assert.ok(Math.abs(bounds.right - (bounds.viewport - 16)) <= 1, `right edge at ${width}px / ${panel}`);
+      assert.ok(bounds.scrollWidth <= bounds.viewport, `no page overflow at ${width}px / ${panel}`);
+      assert.ok(bounds.refreshLeft >= 16 && bounds.refreshRight <= bounds.viewport - 16, `Refresh stays visible at ${width}px / ${panel}`);
+      if (width === 1920) assert.ok(bounds.width > 1400, "wide windows use the available width");
+      if (panel === "panel-repo") continue;
+      const table = panel === "panel-main" ? "#status-table" : "#projects-table";
+      const scroll = await evaluate(`(() => {
+        const table = document.querySelector(${JSON.stringify(table)});
+        const wrap = table.closest('.table-wrap');
+        const right = wrap.getBoundingClientRect().right;
+        const overflows = wrap.scrollWidth > wrap.clientWidth;
+        wrap.scrollLeft = wrap.scrollWidth;
+        const last = table.querySelector('tr').lastElementChild.getBoundingClientRect();
+        const result = { overflows, lastColumnVisible: last.left >= wrap.getBoundingClientRect().left && last.right <= right + 1 };
+        wrap.scrollLeft = 0;
+        return result;
+      })()`);
+      assert.equal(scroll.overflows, true, `wide table scrolls internally at ${width}px / ${panel}`);
+      assert.equal(scroll.lastColumnVisible, true, `last column remains reachable at ${width}px / ${panel}`);
+      if (panel === "panel-config") {
+        assert.equal(await evaluate("[elements.submitProjectBtn, elements.checkUpdateBtn, elements.installUpdateBtn].every((button) => button.getBoundingClientRect().right <= document.documentElement.clientWidth - 16)"), true);
+        if (width === 1280 && process.env.MONITOR_UI_SCREENSHOTS === "1") {
+          await evaluate("window.scrollTo(0, 0)");
+          await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+          await fs.writeFile(path.join(userData, "configuration-layout.png"), (await window.webContents.capturePage()).toPNG());
+        }
+      }
+    }
+  }
+  await evaluate("renderState(window.layoutSnapshot); delete window.layoutSnapshot");
+
   stage = "narrow layout";
   await window.setSize(760, 760);
+  await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.table-wrap')).overflowX"), "auto");
   assert.equal(await evaluate("getComputedStyle(document.querySelector('#add-project-form')).gridTemplateColumns.split(' ').length"), 1);
+  await evaluate("activateAppTab('panel-config')");
+  assert.equal(await evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), true);
+  await evaluate("activateAppTab('panel-main')");
+  assert.equal(await evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), true);
   assert.equal(await evaluate("getComputedStyle(document.querySelector('#status-table .job-list')).flexWrap"), "nowrap");
   assert.equal(await evaluate("[...document.querySelector('#status-table .job-list').children].every((chip, _, chips) => chip.offsetTop === chips[0].offsetTop)"), true);
   if (process.env.MONITOR_UI_SCREENSHOTS === "1") {
@@ -345,9 +524,11 @@ async function run() {
     window.setSize(1280, 900);
     window.showInactive();
     await evaluate("activateAppTab('panel-config')");
+    await evaluate("elements.updateSource.scrollIntoView({ block: 'center' })");
     await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
     await fs.writeFile(path.join(userData, "configuration.png"), (await window.webContents.capturePage()).toPNG());
     await evaluate("activateAppTab('panel-main')");
+    await evaluate("window.scrollTo(0, 0)");
     await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
     await fs.writeFile(path.join(userData, "dashboard.png"), (await window.webContents.capturePage()).toPNG());
   }
@@ -366,7 +547,7 @@ async function run() {
   })()`);
   assert.equal(await evaluate("elements.repositoryListStatus.textContent.includes('public repositories only')"), true);
   assert.deepEqual(errors, []);
-  console.log(`Electron smoke passed: persisted off/bubbles/X-TOT modes, off skips job APIs, single-line bubbles/status/links, job API permission failures, provider icons, repository discovery, scoped controls, safe IPC, narrow layout.\nIsolated test data: ${userData}`);
+  console.log(`Electron smoke passed: left-aligned viewport containment and reachable table columns at 720–1920px, current/GitHub versions, verified installer download with mocked OS launch, update errors/local fallback, job modes, provider icons, scoped controls and safe IPC.\nIsolated test data: ${userData}`);
 }
 
 run().then(() => { clearTimeout(watchdog); app.exit(0); }).catch((error) => {

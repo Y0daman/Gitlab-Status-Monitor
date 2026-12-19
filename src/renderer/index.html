@@ -16,6 +16,7 @@
         <div>
           <h1>GitLab Status Monitor</h1>
           <p class="subhead">Watch one or multiple projects with traffic-light pipeline status.</p>
+          <p id="app-version" class="subnote">Version: —</p>
         </div>
         <div class="hero-actions">
           <button id="refresh-btn">Refresh</button>
@@ -163,12 +164,26 @@
             <p id="startup-support-note" class="subnote"></p>
 
             <h2 class="section-gap">Updates</h2>
-            <label for="update-path">Installer update path</label>
-            <input id="update-path" type="text" placeholder="/Volumes/CEVAULT512/git/Gitlab-Status-Monitor/dist" />
-            <button id="save-update-path-btn">Save Update Path</button>
+            <dl class="update-versions">
+              <dt>Current version</dt><dd id="current-version">—</dd>
+              <dt>Latest on GitHub</dt><dd><a id="github-release-link" href="https://github.com/Y0daman/Gitlab-Status-Monitor/releases" target="_blank" rel="noreferrer"><span id="github-version">Not checked</span></a></dd>
+            </dl>
+            <label for="update-source">Update source</label>
+            <select id="update-source">
+              <option value="github">GitHub Releases (recommended)</option>
+              <option value="local">Local installer folder</option>
+            </select>
+            <div id="local-update-controls" hidden>
+              <label for="update-path">Installer update path</label>
+              <input id="update-path" type="text" placeholder="/path/to/installers" />
+              <button id="save-update-path-btn">Save Update Path</button>
+              <p class="subnote">Latest in folder: <span id="local-update-version">Not checked</span></p>
+            </div>
             <button id="check-update-btn">Check for Update</button>
-            <button id="install-update-btn" disabled>Install Update</button>
-            <p id="update-status" class="subnote"></p>
+            <button id="install-update-btn" disabled>Download &amp; Open Installer</button>
+            <progress id="update-progress" max="100" value="0" aria-label="Installer download progress" hidden></progress>
+            <p id="update-status" class="subnote" role="status" aria-live="polite"></p>
+            <p class="subnote">GitHub checks run at startup and at most every 30 minutes. Installation requires your click and the OS installer; finish installation and restart the app. AppImage downloads are revealed for manual replacement.</p>
 
             <div class="status-panel">
               <div>

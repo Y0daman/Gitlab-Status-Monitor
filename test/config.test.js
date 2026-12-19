@@ -11,12 +11,24 @@ test("normalizeConfig keeps defaults", () => {
   assert.equal(cfg.version, 3);
   assert.equal(cfg.ui.showFullPath, true);
   assert.equal(cfg.ui.jobDisplay, "off");
+  assert.equal(cfg.ui.updateSource, "github");
   assert.equal(cfg.ui.launchOnStartup, false);
   assert.deepEqual(cfg.ui.pausedEntries, []);
   assert.equal(cfg.ui.updatePath, DEFAULT_CONFIG.ui.updatePath);
   assert.deepEqual(cfg.projects, []);
 });
 
+test("update source defaults to GitHub while retaining local paths as an explicit alternative", () => {
+  const old = normalizeConfig({ ui: { updatePath: "/saved/installers" } });
+  assert.equal(old.ui.updateSource, "github");
+  assert.equal(old.ui.updatePath, "/saved/installers");
+  for (const updateSource of ["github", "local"]) {
+    const config = normalizeConfig({ ui: { updateSource } });
+    assert.equal(config.ui.updateSource, updateSource);
+    assert.deepEqual(normalizeConfig(JSON.parse(JSON.stringify(config))), config);
+  }
+  assert.equal(normalizeConfig({ ui: { updateSource: "untrusted-url" } }).ui.updateSource, "github");
+});
 test("job display accepts off/bubbles/count and defaults old or invalid preferences to off", () => {
   for (const jobDisplay of ["off", "bubbles", "count"]) {
     const config = normalizeConfig({ ui: { jobDisplay } });

@@ -20,6 +20,7 @@ const DEFAULT_CONFIG = {
     jobDisplay: "off",
     launchOnStartup: false,
     pausedEntries: [],
+    updateSource: "github",
     updatePath: "/Volumes/CEVAULT512/git/Gitlab-Status-Monitor/dist"
   },
   projects: []
@@ -126,6 +127,7 @@ function normalizeConfig(input = {}) {
   ))];
   config.ui.showFullPath = config.ui.showFullPath !== false;
   config.ui.jobDisplay = ["off", "bubbles", "count"].includes(config.ui.jobDisplay) ? config.ui.jobDisplay : "off";
+  config.ui.updateSource = ["github", "local"].includes(config.ui.updateSource) ? config.ui.updateSource : "github";
   config.ui.updatePath = String(config.ui.updatePath || DEFAULT_CONFIG.ui.updatePath).trim();
   return config;
 }

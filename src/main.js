@@ -1,5 +1,4 @@
 const path = require("node:path");
-const fs = require("node:fs/promises");
 const { watch } = require("node:fs");
 const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, shell, Notification } = require("electron");
 const { loadConfig, saveConfig, resolveConnectionTokenInfo, sanitizeConfigForRenderer } = require("./lib/config");
@@ -8,11 +7,13 @@ const { repositoryContext, connectionContext } = require("./lib/providers");
 const { collectStatuses } = require("./lib/monitor");
 const { monitorEntryKey, trayLabel } = require("./lib/presentation");
 const { createFallbackIcon, resolveRepositoryIcon } = require("./lib/repository-icons");
+const { UpdateManager } = require("./lib/updater");
 const { aggregateLight, mapPipelineStatusToLight, lightEmoji, parseBranchesInput } = require("./lib/status");
 
 let tray;
 let mainWindow;
 let appConfig;
+let updater;
 let statusEntries = [];
 let updateOffer = {
   available: false,
@@ -144,142 +145,8 @@ function openDashboard() {
   mainWindow.focus();
 }
 
-function parseSemver(text) {
-  const match = String(text || "").match(/(^|[^0-9])v?(\d+)\.(\d+)\.(\d+)([^0-9]|$)/);
-  if (!match) {
-    return null;
-  }
-  return {
-    major: Number(match[2]),
-    minor: Number(match[3]),
-    patch: Number(match[4])
-  };
-}
-
-function compareSemver(a, b) {
-  if (a.major !== b.major) {
-    return a.major - b.major;
-  }
-  if (a.minor !== b.minor) {
-    return a.minor - b.minor;
-  }
-  return a.patch - b.patch;
-}
-
-function extensionPriority(fileName) {
-  const lower = String(fileName || "").toLowerCase();
-  if (process.platform === "darwin") {
-    if (lower.endsWith(".dmg")) {
-      return 0;
-    }
-    if (lower.endsWith(".pkg")) {
-      return 1;
-    }
-  }
-  if (process.platform === "win32") {
-    if (lower.endsWith(".exe")) {
-      return 0;
-    }
-    if (lower.endsWith(".msi")) {
-      return 1;
-    }
-  }
-  if (process.platform === "linux") {
-    if (lower.endsWith(".appimage")) {
-      return 0;
-    }
-    if (lower.endsWith(".deb")) {
-      return 1;
-    }
-  }
-  return 99;
-}
-
-function isInstallerForCurrentPlatform(fileName) {
-  const lower = String(fileName || "").toLowerCase();
-  if (process.platform === "darwin") {
-    return lower.endsWith(".dmg") || lower.endsWith(".pkg");
-  }
-  if (process.platform === "win32") {
-    return lower.endsWith(".exe") || lower.endsWith(".msi");
-  }
-  return lower.endsWith(".appimage") || lower.endsWith(".deb");
-}
-
-async function computeUpdateOffer() {
-  const checkedPath = String((appConfig && appConfig.ui && appConfig.ui.updatePath) || "").trim();
-  const currentVersionText = app.getVersion();
-  const currentVersion = parseSemver(currentVersionText);
-
-  const base = {
-    available: false,
-    currentVersion: currentVersionText,
-    latestVersion: "",
-    filePath: "",
-    fileName: "",
-    checkedPath,
-    error: ""
-  };
-
-  if (!checkedPath) {
-    return {
-      ...base,
-      error: "Update path is not configured"
-    };
-  }
-
-  if (!currentVersion) {
-    return {
-      ...base,
-      error: "Current app version is not semantic"
-    };
-  }
-
-  let names;
-  try {
-    names = await fs.readdir(checkedPath);
-  } catch (error) {
-    return {
-      ...base,
-      error: `Cannot read update path: ${error.message || error}`
-    };
-  }
-
-  const candidates = names
-    .filter((name) => isInstallerForCurrentPlatform(name))
-    .map((name) => {
-      const version = parseSemver(name);
-      if (!version) {
-        return null;
-      }
-      return { name, version };
-    })
-    .filter(Boolean);
-
-  if (candidates.length === 0) {
-    return base;
-  }
-
-  candidates.sort((a, b) => {
-    const versionCmp = compareSemver(b.version, a.version);
-    if (versionCmp !== 0) {
-      return versionCmp;
-    }
-    return extensionPriority(a.name) - extensionPriority(b.name);
-  });
-
-  const best = candidates[0];
-  if (compareSemver(best.version, currentVersion) <= 0) {
-    return base;
-  }
-
-  return {
-    ...base,
-    available: true,
-    latestVersion: `${best.version.major}.${best.version.minor}.${best.version.patch}`,
-    filePath: path.join(checkedPath, best.name),
-    fileName: best.name
-  };
+function currentAppVersion() {
+  return app.isPackaged ? app.getVersion() : require("../package.json").version;
 }
 
 function notifyUpdateAvailable(offer) {
@@ -289,17 +156,17 @@ function notifyUpdateAvailable(offer) {
 
   const notification = new Notification({
     title: "GitLab Status Monitor Update",
-    body: `Version ${offer.latestVersion} is available in ${offer.checkedPath}`
+    body: `Version ${offer.latestVersion} is available ${offer.source === "github" ? "on GitHub" : `in ${offer.checkedPath}`}`
   });
   notification.show();
 }
 
-async function refreshUpdateOffer(notifyOnNew = false) {
+async function refreshUpdateOffer(notifyOnNew = false, force = false) {
   const previous = updateOffer;
-  updateOffer = await computeUpdateOffer();
+  updateOffer = await updater.check(force);
 
-  const currentKey = updateOffer.available ? `${updateOffer.latestVersion}|${updateOffer.filePath}` : "";
-  const previousKey = previous && previous.available ? `${previous.latestVersion}|${previous.filePath}` : "";
+  const currentKey = updateOffer.available ? `${updateOffer.source}|${updateOffer.latestVersion}|${updateOffer.fileName}` : "";
+  const previousKey = previous && previous.available ? `${previous.source}|${previous.latestVersion}|${previous.fileName}` : "";
 
   if (!updateOffer.available) {
     lastNotifiedUpdateKey = "";
@@ -325,6 +192,8 @@ function currentState() {
     aggregate: aggregateLight(statusEntries),
     generatedAt: new Date().toISOString(),
     autoLaunchSupported: isAutoLaunchAvailable(),
+    appVersion: currentAppVersion(),
+    isPackaged: app.isPackaged,
     updateOffer
   };
 }
@@ -368,7 +237,7 @@ function startUpdatePathWatcher() {
   stopUpdatePathWatcher();
 
   const checkedPath = String((appConfig && appConfig.ui && appConfig.ui.updatePath) || "").trim();
-  if (!checkedPath) {
+  if (appConfig.ui.updateSource !== "local" || !checkedPath) {
     return;
   }
 
@@ -407,11 +276,7 @@ function rebuildTrayMenu() {
   if (updateOffer && updateOffer.available) {
     menuItems.push({
       label: `Update available: ${updateOffer.latestVersion}`,
-      click: () => {
-        if (updateOffer.filePath) {
-          shell.openPath(updateOffer.filePath);
-        }
-      }
+      click: openDashboard
     });
   }
 
@@ -497,7 +362,6 @@ function refreshStatuses() {
 async function collectAndPublishStatuses() {
   const generation = ++refreshGeneration;
   const config = appConfig;
-  await refreshUpdateOffer(true);
   const entries = await collectStatuses(config);
   if (generation !== refreshGeneration || config !== appConfig) return;
   await Promise.all(entries.map(async (entry) => {
@@ -536,6 +400,8 @@ function setupPolling() {
   const intervalMs = Math.max(15, Number(appConfig.pollIntervalSec) || 60) * 1000;
   pollingTimer = setInterval(() => {
     refreshStatuses();
+    // Release checks are independently cached and must never delay pipelines.
+    refreshUpdateOffer(true).catch(() => console.error("Background update check failed"));
   }, intervalMs);
 }
 
@@ -608,11 +474,24 @@ function setupIpc() {
   });
 
   ipcMain.handle("config:set-update-path", async (_, updatePath) => {
-    appConfig.ui.updatePath = String(updatePath || "").trim();
-    appConfig = await saveConfig(app.getPath("userData"), appConfig);
+    if (updater.installTask) throw new Error("Wait for the installer download to finish");
+    const result = await persistConfig({ ...appConfig, ui: { ...appConfig.ui, updatePath: String(updatePath || "").trim() } }, false);
+    updater.configure({ source: appConfig.ui.updateSource, updatePath: appConfig.ui.updatePath });
+    updateOffer = updater.state;
     startUpdatePathWatcher();
-    await refreshStatuses();
-    return sanitizeConfigForRenderer(appConfig);
+    await refreshUpdateOffer(false, true);
+    return result;
+  });
+
+  ipcMain.handle("config:set-update-source", async (_, source) => {
+    if (!["github", "local"].includes(source)) throw new Error("Invalid update source");
+    if (updater.installTask) throw new Error("Wait for the installer download to finish");
+    const result = await persistConfig({ ...appConfig, ui: { ...appConfig.ui, updateSource: source } }, false);
+    updater.configure({ source, updatePath: appConfig.ui.updatePath });
+    updateOffer = updater.state;
+    startUpdatePathWatcher();
+    await refreshUpdateOffer(false, true);
+    return result;
   });
 
   ipcMain.handle("config:add-project", async (_, payload) => {
@@ -659,7 +538,7 @@ function setupIpc() {
   });
 
   ipcMain.handle("updater:check", async () => {
-    await refreshUpdateOffer(false);
+    await refreshUpdateOffer(false, true);
     if (trayReady) {
       rebuildTrayMenu();
     }
@@ -667,19 +546,7 @@ function setupIpc() {
     return updateOffer;
   });
 
-  ipcMain.handle("updater:install", async () => {
-    await refreshUpdateOffer(false);
-    if (!updateOffer.available || !updateOffer.filePath) {
-      return { ok: false, message: "No update installer found" };
-    }
-
-    const result = await shell.openPath(updateOffer.filePath);
-    if (result) {
-      return { ok: false, message: result };
-    }
-
-    return { ok: true, filePath: updateOffer.filePath };
-  });
+  ipcMain.handle("updater:install", async () => updater.install());
 
   ipcMain.handle("window:show", async () => {
     openDashboard();
@@ -689,6 +556,18 @@ function setupIpc() {
 
 async function bootstrap() {
   appConfig = await loadConfig(app.getPath("userData"));
+  updater = new UpdateManager({
+    currentVersion: currentAppVersion(), directory: path.join(app.getPath("userData"), "updates"),
+    openPath: (filePath) => shell.openPath(filePath),
+    showItemInFolder: (filePath) => shell.showItemInFolder(filePath),
+    onChange: (state) => {
+      updateOffer = state;
+      if (trayReady) rebuildTrayMenu();
+      sendStatusUpdate();
+    }
+  });
+  updater.configure({ source: appConfig.ui.updateSource, updatePath: appConfig.ui.updatePath });
+  updateOffer = updater.state;
   fallbackRepositoryIcons = Object.fromEntries(["gitlab", "github"].map((provider) => [provider, createFallbackIcon(nativeImage, provider)]));
   applyAutoLaunchSetting();
   startUpdatePathWatcher();
@@ -709,6 +588,7 @@ async function bootstrap() {
     rebuildTrayMenu();
   }
   setupPolling();
+  refreshUpdateOffer(true).catch(() => console.error("Initial update check failed"));
   await refreshStatuses();
 
   openDashboard();
