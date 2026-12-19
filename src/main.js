@@ -602,6 +602,11 @@ function setupIpc() {
   ipcMain.handle("config:set-show-full-path", async (_, enabled) =>
     persistConfig({ ...appConfig, ui: { ...appConfig.ui, showFullPath: Boolean(enabled) } }, false));
 
+  ipcMain.handle("config:set-job-display", async (_, mode) => {
+    if (!["off", "bubbles", "count"].includes(mode)) throw new Error("Invalid job display mode");
+    return persistConfig({ ...appConfig, ui: { ...appConfig.ui, jobDisplay: mode } });
+  });
+
   ipcMain.handle("config:set-update-path", async (_, updatePath) => {
     appConfig.ui.updatePath = String(updatePath || "").trim();
     appConfig = await saveConfig(app.getPath("userData"), appConfig);

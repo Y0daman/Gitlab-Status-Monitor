@@ -36,6 +36,7 @@ const elements = {
   repositorySelect: document.getElementById("repository-select"),
   repositoryListStatus: document.getElementById("repository-list-status"),
   showFullPath: document.getElementById("show-full-path"),
+  jobDisplay: document.getElementById("job-display"),
   overallStatus: document.getElementById("overall-status"),
   appError: document.getElementById("app-error"),
   savePollBtn: document.getElementById("save-poll-btn"),
@@ -82,7 +83,7 @@ let appState = {
 
 const repoBranchesCache = new Map();
 let lastCommitGraphSvg = "";
-const { projectKey, monitorEntryKey, projectName } = window.MonitorPresentation;
+const { projectKey, monitorEntryKey, projectName, jobPresentation, jobProgress, safeHttpUrl } = window.MonitorPresentation;
 let renderedConnectionState = "";
 let repositoryBrowserKey = "";
 let repositoryRequestId = 0;
@@ -934,6 +935,36 @@ function statusText(entry) {
   return `${entry.error ? "error" : entry.pipelineStatus || "unknown"}${entry.isOngoing ? " (ongoing)" : ""}`;
 }
 
+function renderJobs(entry, mode = appState.config.ui.jobDisplay) {
+  if (mode === "off") return "";
+  if (entry.isPaused || !entry.pipelineId) return '<span class="job-note">—</span>';
+  if (entry.jobsError) return `<span class="job-note" title="${escapeHtml(entry.jobsError)}">Jobs unavailable</span>`;
+  if (!entry.jobsLoaded) return '<span class="job-note">—</span>';
+  if (mode === "count") {
+    const { completed, total } = jobProgress(entry.jobs);
+    const title = `${completed} of ${total} jobs finished (including failed, canceled and skipped jobs)`;
+    return `<span class="job-count" title="${title}" aria-label="${title}">${completed}/${total}</span>`;
+  }
+  if (!entry.jobs?.length) return '<span class="job-note">No jobs yet</span>';
+  const bubbles = entry.jobs.map((job) => {
+    const { light, symbol } = jobPresentation(job.status);
+    const status = job.rawStatus || job.status || "unknown";
+    let title = `${job.name} — ${status}`;
+    if (job.stage) title += ` · stage: ${job.stage}`;
+    if (Number.isFinite(job.durationSec) && job.durationSec >= 0) {
+      const seconds = Math.round(job.durationSec);
+      title += seconds >= 60 ? ` · ${Math.floor(seconds / 60)}m ${seconds % 60}s` : ` · ${seconds}s`;
+    }
+    if (job.allowFailure) title += " · allowed to fail";
+    const attributes = `class="job-bubble ${light}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}"`;
+    const content = `<span class="job-symbol" aria-hidden="true">${symbol}</span><span class="job-name">${escapeHtml(job.name)}</span>`;
+    const url = safeHttpUrl(job.webUrl);
+    return url ? `<a ${attributes} href="${escapeHtml(url)}" target="_blank" rel="noreferrer">${content}</a>`
+      : `<span ${attributes}>${content}</span>`;
+  }).join("");
+  return `<div class="job-list" role="group" aria-label="Pipeline jobs">${bubbles}</div>`;
+}
+
 function fillBranchSelectors(table) {
   table.querySelectorAll("select[data-branch-select]").forEach(async (select) => {
     try {
@@ -953,6 +984,7 @@ function fillBranchSelectors(table) {
 }
 
 function renderProjects(projects) {
+  const showJobs = appState.config.ui.jobDisplay !== "off";
   elements.projectsTable.innerHTML = "";
   for (const project of projects) {
     for (const branch of project.branches) {
@@ -967,17 +999,19 @@ function renderProjects(projects) {
         <td class="break">${escapeHtml(connectionName(project.connectionId))}</td>
         <td>${escapeHtml(entry.branchDisplay || branch)}</td>
         <td title="${escapeHtml(entry.error || "")}">${escapeHtml(statusText(entry))}</td>
+        ${showJobs ? `<td data-jobs-cell>${renderJobs(entry)}</td>` : ""}
         <td><div class="action-controls">${branchControl(project, branch)}${pauseControl(project, branch)}
           <button data-action="remove" data-project-key="${escapeHtml(projectKey(project))}" data-branch="${escapeHtml(branch)}">Remove</button>
         </div></td>`;
       elements.projectsTable.appendChild(row);
     }
   }
-  if (!projects.length) elements.projectsTable.innerHTML = '<tr><td colspan="8">No projects configured yet.</td></tr>';
+  if (!projects.length) elements.projectsTable.innerHTML = `<tr><td colspan="${showJobs ? 9 : 8}">No projects configured yet.</td></tr>`;
   fillBranchSelectors(elements.projectsTable);
 }
 
 function renderStatuses(entries) {
+  const showJobs = appState.config.ui.jobDisplay !== "off";
   elements.statusTable.innerHTML = "";
   for (const entry of entries.slice().sort((a, b) => `${a.connectionName}:${a.projectId}:${a.branch}`.localeCompare(`${b.connectionName}:${b.projectId}:${b.branch}`))) {
     const light = statusToLight(entry.pipelineStatus);
@@ -994,12 +1028,13 @@ function renderStatuses(entries) {
       <td class="break">${escapeHtml(connectionName(entry.connectionId))}</td>
       <td>${branchControl(reference, entry.branch)}${entry.branchDisplay !== entry.branch ? `<div class="subnote">${escapeHtml(entry.branchDisplay)}</div>` : ""}</td>
       <td>${escapeHtml(statusText(entry))}</td>
+      ${showJobs ? `<td data-jobs-cell>${renderJobs(entry)}</td>` : ""}
       <td>${entry.updatedAt ? escapeHtml(new Date(entry.updatedAt).toLocaleString()) : "-"}</td>
       <td>${pauseControl(reference, entry.branch)}</td>
       <td class="break">${details}</td>`;
     elements.statusTable.appendChild(row);
   }
-  if (!entries.length) elements.statusTable.innerHTML = '<tr><td colspan="10">No project branches to monitor.</td></tr>';
+  if (!entries.length) elements.statusTable.innerHTML = `<tr><td colspan="${showJobs ? 11 : 10}">No project branches to monitor.</td></tr>`;
   fillBranchSelectors(elements.statusTable);
 }
 
@@ -1044,6 +1079,8 @@ function renderState(payload) {
   renderConnections(config.connections);
   if (document.activeElement !== elements.pollIntervalInput) elements.pollIntervalInput.value = String(config.pollIntervalSec);
   elements.showFullPath.checked = config.ui.showFullPath;
+  elements.jobDisplay.value = config.ui.jobDisplay;
+  document.querySelectorAll("th[data-jobs-column]").forEach((header) => { header.hidden = config.ui.jobDisplay === "off"; });
   const aggregate = payload.aggregate || "gray";
   elements.overallStatus.className = `pill ${aggregate}`;
   elements.overallStatus.textContent = `Overall: ${aggregate.toUpperCase()}`;
@@ -1105,6 +1142,19 @@ elements.removeConnectionBtn.addEventListener("click", async () => {
 elements.showFullPath.addEventListener("change", async () => {
   await window.monitorApi.setShowFullPath(elements.showFullPath.checked);
   await refreshState();
+});
+
+elements.jobDisplay.addEventListener("change", async () => {
+  elements.jobDisplay.disabled = true;
+  try {
+    await window.monitorApi.setJobDisplay(elements.jobDisplay.value);
+  } catch (error) {
+    elements.appError.textContent = error.message || "Failed to save job display setting";
+    elements.appError.hidden = false;
+  } finally {
+    await refreshState();
+    elements.jobDisplay.disabled = false;
+  }
 });
 
 for (const table of [elements.projectsTable, elements.statusTable]) {

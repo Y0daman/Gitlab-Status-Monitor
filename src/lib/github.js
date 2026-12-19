@@ -41,6 +41,30 @@ async function fetchLatestPipeline({ apiBaseUrl, projectId, branch, token }) {
   return run ? { id: run.id, ref: run.head_branch, status: runStatus(run), web_url: run.html_url, updated_at: run.updated_at } : null;
 }
 
+async function fetchPipelineJobs({ apiBaseUrl, projectId, pipelineId, token }) {
+  const jobs = [];
+  for (let page = 1; page <= 100; page += 1) {
+    const query = new URLSearchParams({ filter: "latest", per_page: "100", page: String(page) });
+    const endpoint = `${repoEndpoint(apiBaseUrl, projectId)}/actions/runs/${encodeURIComponent(pipelineId)}/jobs?${query}`;
+    const result = await requestJson(endpoint, token, { withHeaders: true });
+    const batch = result.data?.jobs;
+    if (!Array.isArray(batch)) throw new Error("Invalid jobs response from GitHub API");
+    jobs.push(...batch.map((job) => {
+      const duration = (Date.parse(job.completed_at) - Date.parse(job.started_at)) / 1000;
+      return {
+        id: String(job.id), name: String(job.name || `Job ${job.id}`),
+        status: runStatus(job), rawStatus: String(job.status === "completed" ? job.conclusion || "unknown" : job.status || "unknown"),
+        completed: job.status === "completed",
+        webUrl: String(job.html_url || ""), stage: "", allowFailure: false,
+        durationSec: Number.isFinite(duration) && duration >= 0 ? duration : null
+      };
+    }));
+    const link = result.headers.get("link");
+    if (!(link ? /;\s*rel="next"/.test(link) : batch.length === 100)) return jobs;
+  }
+  throw new Error("Too many jobs to list from GitHub API");
+}
+
 async function fetchBranchesWithHeads({ apiBaseUrl, projectId, token }) {
   const branches = [];
   for (let page = 1; page <= 100; page += 1) {
@@ -183,4 +207,4 @@ async function fetchCommitGraph({ apiBaseUrl, projectId, token, branch = "", lim
   return { commits: commits.slice(0, limit), branchHeads: await fetchBranchesWithHeads({ apiBaseUrl, projectId, token }), mergedMergeRequests: [] };
 }
 
-module.exports = { fetchLatestPipeline, fetchProjectBranches, fetchProjectDetails, fetchRepositories, fetchRepositoryListing, fetchIconAssets, fetchCommitGraph, runStatus };
+module.exports = { fetchLatestPipeline, fetchPipelineJobs, fetchProjectBranches, fetchProjectDetails, fetchRepositories, fetchRepositoryListing, fetchIconAssets, fetchCommitGraph, runStatus };

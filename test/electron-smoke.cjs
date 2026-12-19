@@ -48,6 +48,7 @@ async function run() {
   let repositoryListError = false;
   let discoveryGate;
   let discoveryStarted;
+  let jobRequests = 0;
   global.fetch = async (input, options) => {
     const url = new URL(input);
     if (url.hostname === "uploads.test") {
@@ -84,6 +85,22 @@ async function run() {
       return new Response(createFallbackIcon(nativeImage).toPNG(), { headers: { "content-type": "application/octet-stream" } });
     }
     if (url.pathname.endsWith("/branches")) return json(["main", "dev", "running", "failed"].map((name) => ({ name })));
+    if (url.pathname.endsWith("/jobs")) {
+      jobRequests += 1;
+      if (github) return json({ jobs: [
+        { id: 1, name: "Build (linux)", status: "completed", conclusion: "success", html_url: "https://github.com/org/repo/actions/runs/100/job/1", started_at: "2026-12-19T00:00:00Z", completed_at: "2026-12-19T00:01:25Z" },
+        { id: 2, name: "Build (mac-arm64)", status: "in_progress" },
+        { id: 3, name: "Build (mac-x64)", status: "completed", conclusion: "failure" },
+        { id: 4, name: "Build (windows)", status: "completed", conclusion: "neutral" },
+        { id: 5, name: "Create GitHub Release", status: "queued" },
+        { id: 6, name: "Unsafe <img src=x onerror=alert(1)>", status: "completed", conclusion: "skipped", html_url: "javascript:alert(1)" }
+      ] });
+      if (url.hostname === "other.test") return json({}, 403);
+      return json([
+        { id: 10, name: "compile", stage: "build", status: "success", duration: 12, web_url: "https://gitlab.test/project/-/jobs/10" },
+        { id: 11, name: "deploy", stage: "deploy", status: "manual", allow_failure: true }
+      ]);
+    }
     if (url.pathname.endsWith("/runs")) return json({ workflow_runs: [{ id: 100, status: "completed", conclusion: "success", head_branch: "main" }] });
     if (url.pathname.endsWith("/pipelines")) {
       const branch = url.searchParams.get("ref") || "dev";
@@ -118,6 +135,13 @@ async function run() {
   assert.equal(state.entries.find((entry) => entry.connectionId === "other").iconSource, "project-avatar");
   assert.equal(state.entries.find((entry) => entry.connectionId === "work").iconSource, "repository-asset");
   assert.equal(state.entries.find((entry) => entry.connectionId === "work").iconPath, "assets/app-icon.png");
+  assert.equal(state.config.ui.jobDisplay, "off");
+  assert.equal(jobRequests, 0);
+  assert.equal(await evaluate("elements.jobDisplay.value"), "off");
+  assert.equal(await evaluate("document.querySelectorAll('th[data-jobs-column]:not([hidden])').length"), 0);
+  assert.equal(await evaluate("document.querySelectorAll('[data-jobs-cell]').length"), 0);
+  assert.equal(await evaluate("document.querySelector('#status-table tr').cells.length"), 10);
+  assert.equal(await evaluate("document.querySelector('#projects-table tr').cells.length"), 8);
   assert.equal(JSON.stringify(state).includes("fake-work-token"), false);
   assert.equal(await evaluate("document.querySelectorAll('#status-table tr').length"), 8);
   assert.equal(await evaluate("document.querySelector('#status-table tr td:first-child img').naturalWidth > 0"), true);
@@ -127,6 +151,65 @@ async function run() {
   assert.equal(await evaluate("document.querySelector('#status-table img[title=\"GitLab: assets/app-icon.png\"]').naturalWidth > 0"), true);
   assert.equal(await evaluate("document.querySelector('#status-table tools') === null"), true);
   assert.equal(await evaluate("document.querySelector('#projects-table').textContent.includes('running (ongoing)')"), true);
+
+  // Exercise the real select/change handler, IPC, polling and persisted preference.
+  const changeJobDisplay = async (mode) => {
+    await evaluate(`new Promise((resolve) => {
+      const off = window.monitorApi.onStatusUpdate((state) => {
+        if (state.config.ui.jobDisplay === ${JSON.stringify(mode)}) { off(); resolve(); }
+      });
+      elements.jobDisplay.value = ${JSON.stringify(mode)};
+      elements.jobDisplay.dispatchEvent(new Event('change'));
+    })`);
+    await evaluate("window.monitorApi.refresh().then(() => refreshState())");
+    const saved = JSON.parse(await fs.readFile(path.join(userData, "config.json"), "utf8"));
+    assert.equal(saved.ui.jobDisplay, mode);
+  };
+  stage = "job display bubbles";
+  await changeJobDisplay("bubbles");
+  state = await evaluate("window.monitorApi.getState()");
+  assert.equal(state.entries.find((entry) => entry.connectionId === "github").jobs.length, 6);
+  assert.match(state.entries.find((entry) => entry.connectionId === "other").jobsError, /403/);
+  assert.equal(state.entries.find((entry) => entry.connectionId === "other").pipelineStatus, "success");
+  assert.equal(await evaluate("document.querySelectorAll('th[data-jobs-column]:not([hidden])').length"), 2);
+  assert.equal(await evaluate("document.querySelector('#status-table tr').cells.length"), 11);
+  assert.equal(await evaluate("document.querySelector('#projects-table tr').cells.length"), 9);
+  assert.equal(await evaluate("document.querySelectorAll('#status-table .job-list')[0].querySelectorAll('.job-bubble').length"), 6);
+  assert.equal(await evaluate("document.querySelector('#status-table .job-list .job-bubble.green').title.includes('1m 25s')"), true);
+  assert.equal(await evaluate("document.querySelector('#status-table .job-list a.job-bubble').href"), "https://github.com/org/repo/actions/runs/100/job/1");
+  assert.equal(await evaluate("document.querySelector('#status-table .job-list a[href^=\"javascript:\"]') === null"), true);
+  assert.equal(await evaluate("document.querySelector('#status-table .job-list img') === null"), true);
+  assert.equal(await evaluate("document.querySelector('#status-table').textContent.includes('Jobs unavailable')"), true);
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('#status-table .job-list')).flexWrap"), "nowrap");
+  assert.equal(await evaluate("[...document.querySelector('#status-table .job-list').children].every((chip, _, chips) => chip.offsetTop === chips[0].offsetTop)"), true);
+  assert.equal(await evaluate("renderJobs({ pipelineId: 1, jobsLoaded: true, jobs: [] }).includes('No jobs yet')"), true);
+
+  stage = "job display counts";
+  await changeJobDisplay("count");
+  assert.equal(await evaluate("document.querySelector('#status-table .job-count').textContent"), "4/6");
+  assert.equal(await evaluate("document.querySelector('#projects-table .job-count').textContent"), "1/2");
+  assert.equal(await evaluate("document.querySelector('#status-table .job-count').getAttribute('aria-label').includes('4 of 6 jobs finished')"), true);
+  assert.equal(await evaluate("document.querySelector('#status-table').textContent.includes('Jobs unavailable')"), true);
+  assert.equal(await evaluate("document.querySelectorAll('.job-bubble').length"), 0);
+  assert.equal(await evaluate("renderJobs({ pipelineId: 1, jobsLoaded: true, jobs: [] }).includes('0/0')"), true);
+  assert.equal(await evaluate("renderJobs({ pipelineId: 1, jobsLoaded: true, jobs: [], isPaused: true }).includes('—')"), true);
+  assert.equal(await evaluate("renderJobs({ jobsLoaded: false }).includes('—')"), true);
+
+  stage = "job display off";
+  const requestsBeforeOff = jobRequests;
+  await changeJobDisplay("off");
+  assert.equal(jobRequests, requestsBeforeOff);
+  assert.equal(await evaluate("document.querySelectorAll('[data-jobs-cell]').length"), 0);
+  assert.equal(await evaluate("document.querySelectorAll('th[data-jobs-column]:not([hidden])').length"), 0);
+  assert.equal(await evaluate("document.querySelector('#status-table tr').cells.length"), 10);
+  assert.equal(await evaluate("document.querySelector('#projects-table tr').cells.length"), 8);
+  assert.equal(await evaluate("(renderStatuses([]), document.querySelector('#status-table td').colSpan)"), 10);
+  assert.equal(await evaluate("(renderProjects([]), document.querySelector('#projects-table td').colSpan)"), 8);
+  await evaluate("refreshState()");
+  await changeJobDisplay("bubbles");
+  assert.equal(await evaluate("(renderStatuses([]), document.querySelector('#status-table td').colSpan)"), 11);
+  assert.equal(await evaluate("(renderProjects([]), document.querySelector('#projects-table td').colSpan)"), 9);
+  await evaluate("refreshState()");
   assert.ok(menuTemplate.filter((item) => item.icon).every((item) => !item.icon.isEmpty()));
   assert.ok(menuTemplate.some((item) => item.icon && item.label.endsWith("— Personal GitHub")
     && item.icon.toPNG().equals(createFallbackIcon(nativeImage, "github").toPNG())));
@@ -151,6 +234,7 @@ async function run() {
   state = await evaluate("window.monitorApi.getState()");
   assert.deepEqual(state.config.ui.pausedEntries, [monitorEntryKey(config.projects[1], "main")]);
   assert.equal(state.entries.find((entry) => entry.connectionId === "work" && entry.branch === "main").isPaused, false);
+  assert.equal(state.entries.find((entry) => entry.connectionId === "other").jobsLoaded, false);
 
   stage = "GitHub repository discovery";
   await evaluate(`(async () => {
@@ -254,6 +338,8 @@ async function run() {
   await window.setSize(760, 760);
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.table-wrap')).overflowX"), "auto");
   assert.equal(await evaluate("getComputedStyle(document.querySelector('#add-project-form')).gridTemplateColumns.split(' ').length"), 1);
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('#status-table .job-list')).flexWrap"), "nowrap");
+  assert.equal(await evaluate("[...document.querySelector('#status-table .job-list').children].every((chip, _, chips) => chip.offsetTop === chips[0].offsetTop)"), true);
   if (process.env.MONITOR_UI_SCREENSHOTS === "1") {
     stage = "screenshots";
     window.setSize(1280, 900);
@@ -280,7 +366,7 @@ async function run() {
   })()`);
   assert.equal(await evaluate("elements.repositoryListStatus.textContent.includes('public repositories only')"), true);
   assert.deepEqual(errors, []);
-  console.log(`Electron smoke passed: provider logos/avatars, GitHub account discovery + default branches, error/stale-list handling, forms, scoped pause/removal, safe IPC, narrow layout.\nIsolated test data: ${userData}`);
+  console.log(`Electron smoke passed: persisted off/bubbles/X-TOT modes, off skips job APIs, single-line bubbles/status/links, job API permission failures, provider icons, repository discovery, scoped controls, safe IPC, narrow layout.\nIsolated test data: ${userData}`);
 }
 
 run().then(() => { clearTimeout(watchdog); app.exit(0); }).catch((error) => {

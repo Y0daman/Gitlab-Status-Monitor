@@ -17,6 +17,7 @@ const DEFAULT_CONFIG = {
   ui: {
     expandedTray: false,
     showFullPath: true,
+    jobDisplay: "off",
     launchOnStartup: false,
     pausedEntries: [],
     updatePath: "/Volumes/CEVAULT512/git/Gitlab-Status-Monitor/dist"
@@ -124,6 +125,7 @@ function normalizeConfig(input = {}) {
       .map((branch) => monitorEntryKey(project, branch))
   ))];
   config.ui.showFullPath = config.ui.showFullPath !== false;
+  config.ui.jobDisplay = ["off", "bubbles", "count"].includes(config.ui.jobDisplay) ? config.ui.jobDisplay : "off";
   config.ui.updatePath = String(config.ui.updatePath || DEFAULT_CONFIG.ui.updatePath).trim();
   return config;
 }

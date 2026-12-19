@@ -4,6 +4,8 @@ const { isOngoingPipeline } = require("./status");
 
 async function collectStatuses(config) {
   const paused = new Set(config.ui.pausedEntries);
+  const showJobs = ["bubbles", "count"].includes(config.ui.jobDisplay);
+  const jobsRequests = new Map();
   return (await Promise.all(config.projects.map(async (project) => {
     const { provider, connection, options } = repositoryContext(config, project);
     let details = project;
@@ -21,7 +23,8 @@ async function collectStatuses(config) {
         shortName: details.shortName, avatarUrl: details.avatarUrl, webUrl: details.webUrl,
         defaultBranch: details.defaultBranch || "",
         branch, branchDisplay: branch, pipelineStatus: isPaused ? "paused" : "unknown",
-        pipelineId: null, pipelineWebUrl: "", updatedAt: "", error: "", isOngoing: false, isPaused
+        pipelineId: null, pipelineWebUrl: "", updatedAt: "", error: "", isOngoing: false, isPaused,
+        jobs: [], jobsLoaded: false, jobsError: ""
       };
       if (isPaused) return entry;
       try {
@@ -38,6 +41,19 @@ async function collectStatuses(config) {
       } catch (error) {
         entry.pipelineStatus = "error";
         entry.error = error.message;
+      }
+      if (showJobs && entry.pipelineId && !entry.error && typeof provider.fetchPipelineJobs === "function") {
+        const key = JSON.stringify([projectKey(project), String(entry.pipelineId)]);
+        if (!jobsRequests.has(key)) {
+          jobsRequests.set(key, provider.fetchPipelineJobs({ ...options, pipelineId: entry.pipelineId }));
+        }
+        try {
+          entry.jobs = await jobsRequests.get(key);
+          entry.jobsLoaded = true;
+        } catch (error) {
+          // A separate jobs permission/outage must not overwrite pipeline status.
+          entry.jobsError = error.message || "Jobs unavailable";
+        }
       }
       return entry;
     }));

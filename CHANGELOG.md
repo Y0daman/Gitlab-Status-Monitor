@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.16] - 2026-12-19
+
+### Added
+- Single-line, horizontally scrollable job-status bubbles for GitLab pipelines and
+  GitHub Actions runs, including individual matrix jobs, links and status tooltips.
+- Paginated latest-attempt job polling with per-refresh request sharing, isolated
+  by connection/repository; unavailable job APIs do not override pipeline status.
+- Persisted Off (default), Bubbles and X/TOT (finished / total) job-display modes
+  for both status tables; Off hides the column and skips job API requests.
+
+### Build
+- Use Node.js 24 LTS for release builds and upgrade all GitHub Actions to
+  SHA-pinned Node 24 versions, replacing deprecated Node 20 action runtimes.
+
 ## [0.2.15] - 2026-12-18
 
 ### Added

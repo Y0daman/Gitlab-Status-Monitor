@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-const { projectName, trayLabel, monitorEntryKey } = require("../src/lib/presentation");
+const { projectName, trayLabel, monitorEntryKey, jobPresentation, jobProgress, safeHttpUrl } = require("../src/lib/presentation");
 const { fetchRepositoryIcon, resolveRepositoryIcon, MAX_IMAGE_BYTES } = require("../src/lib/repository-icons");
 const { rankIconPaths } = require("../src/lib/icon-assets");
 const png = fs.readFileSync(require.resolve("../src/assets/github.png"));
@@ -22,6 +22,40 @@ test("full/short names preserve ID, branch, status and ongoing marker in tray", 
   assert.equal(projectName({ name: "group / fallback" }, false), "fallback");
   assert.match(trayLabel({ ...entry, projectId: "group/repo", repositoryId: "42" }, false, "🟡"), /Repo \(42\)/);
   assert.notEqual(monitorEntryKey({ connectionId: "a", id: "42" }, "dev::branch"), monitorEntryKey({ connectionId: "b", id: "42" }, "dev::branch"));
+});
+
+test("job bubbles have stable accessible symbols for success, ongoing, failed, skipped and unknown states", () => {
+  assert.deepEqual(jobPresentation("success"), { light: "green", symbol: "✓" });
+  assert.equal(jobPresentation("running").light, "yellow");
+  assert.equal(jobPresentation("pending").light, "yellow");
+  assert.equal(jobPresentation("manual").light, "yellow");
+  assert.equal(jobPresentation("scheduled").light, "yellow");
+  assert.equal(jobPresentation("failed").light, "red");
+  assert.equal(jobPresentation("skipped").light, "gray");
+  assert.equal(jobPresentation("future-api-state").symbol, "?");
+});
+
+test("job links only accept credential-free HTTP(S) URLs", () => {
+  assert.equal(safeHttpUrl("https://github.com/org/repo/actions/runs/1/job/2"), "https://github.com/org/repo/actions/runs/1/job/2");
+  for (const url of ["javascript:alert(1)", "file:///tmp/test", "https://token:password@example.com", "not a URL"]) {
+    assert.equal(safeHttpUrl(url), "");
+  }
+});
+
+test("X/TOT counts finished jobs rather than only successes; waiting and unknown jobs stay unfinished", () => {
+  assert.deepEqual(jobProgress(), { completed: 0, total: 0 });
+  const jobs = [
+    { status: "success", completed: true },
+    { status: "failed", completed: true },
+    { status: "canceled", completed: true },
+    { status: "skipped", completed: true },
+    { status: "manual", rawStatus: "action_required", completed: true },
+    { status: "manual", completed: false },
+    { status: "pending", completed: false },
+    { status: "running", completed: false },
+    { status: "unknown", completed: false }
+  ];
+  assert.deepEqual(jobProgress(jobs), { completed: 5, total: 9 });
 });
 
 test("signed CDN avatar redirects work with octet-stream and never receive API credentials", async (t) => {

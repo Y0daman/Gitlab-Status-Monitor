@@ -43,6 +43,18 @@ and server instances, then displays a traffic-light status:
 - GitHub connections can browse repositories for a user/organization or the
   authenticated account, including accessible private repositories.
 - Shows the current status and repository icon in both Main and Monitored Projects.
+- Configurable job display in **Configuration → Job status**: **Off** (default),
+  **Bubbles** or **X/TOT** in both status tables. Off hides the job column and
+  skips job API requests. Bubbles show individual jobs in a horizontally
+  scrollable row, including GitHub matrix jobs. Hover for job name/status,
+  duration and GitLab stage/allowed-failure information; click to open the job.
+- **X/TOT** shows finished / total jobs returned by the API, not just successes.
+  Failed, canceled, skipped and neutral jobs count as finished; running, queued
+  and GitLab manual jobs do not. Unknown job data is never displayed as `0/0`.
+- Job data comes from GitHub Actions run jobs or GitLab pipeline jobs APIs (latest
+  attempts only). Empty lists show "No jobs yet"; missing permissions/API errors
+  show "Jobs unavailable" without changing the overall pipeline traffic light.
+  No dependency graph or jobs absent from the API are inferred.
 
 ## Tech stack
 
@@ -59,7 +71,7 @@ Installer behavior:
 
 ## Requirements
 
-- Node.js 20+ (Node 22 LTS recommended)
+- Node.js 24 LTS recommended for development and used in CI.
 - npm 10+
 - Electron 43 and electron-builder 26 are managed as devDependencies.
 
@@ -80,6 +92,8 @@ next configuration change.
 Defaults:
 - API base URL: `https://gitlab.com/api/v4`
 - Poll interval: `60` seconds (minimum `15`)
+- Job display: `off` (`ui.jobDisplay`: `off`, `bubbles` or `count`), saved
+  automatically when changed; existing configurations default to off.
 
 ### Connections and repositories
 

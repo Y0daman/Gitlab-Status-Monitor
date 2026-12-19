@@ -389,6 +389,83 @@ td.break {
   background: #8a95a3;
 }
 
+.job-list {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  max-width: 460px;
+  overflow-x: auto;
+  padding: 4px 2px;
+}
+
+.job-bubble {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  max-width: 220px;
+  padding: 4px 8px;
+  border: 1px solid;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+a.job-bubble:hover {
+  text-decoration: underline;
+}
+
+a.job-bubble:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.job-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.job-symbol {
+  flex-shrink: 0;
+  font-weight: bold;
+}
+
+.job-bubble.green {
+  color: #166534;
+  background: #dcfce7;
+  border-color: #86c99b;
+}
+
+.job-bubble.yellow {
+  color: #765400;
+  background: #fef3c7;
+  border-color: #d7b85c;
+}
+
+.job-bubble.red {
+  color: #991b1b;
+  background: #fee2e2;
+  border-color: #e8a0a0;
+}
+
+.job-bubble.gray {
+  color: #4b5563;
+  background: #f3f4f6;
+  border-color: #cbd0d7;
+}
+
+.job-note {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.job-count {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 td:last-child {
   white-space: normal;
 }

@@ -6,6 +6,7 @@ const { collectStatuses } = require("../src/lib/monitor");
 const { normalizeConfig } = require("../src/lib/config");
 const { monitorEntryKey } = require("../src/lib/presentation");
 const { repositoryContext } = require("../src/lib/providers");
+const { aggregateLight } = require("../src/lib/status");
 
 function mockFetch(t, fn) {
   const original = global.fetch;
@@ -55,6 +56,79 @@ test("GitHub run requests encode branches, authorize correctly, normalize runs a
   assert.equal(await github.fetchLatestPipeline({ ...options, branch: "" }), null);
   assert.equal(calls[1].url.searchParams.has("branch"), false);
   await assert.rejects(github.fetchLatestPipeline({ ...options, projectId: "../repo" }), /owner\/repository/);
+});
+
+test("GitHub job bubbles use paginated latest-attempt jobs, including matrix jobs and queued dependencies", async (t) => {
+  mockFetch(t, async (input, options) => {
+    const url = new URL(input);
+    assert.equal(url.pathname, "/repos/org/repo/actions/runs/10/jobs");
+    assert.equal(url.searchParams.get("filter"), "latest");
+    assert.equal(options.headers.Authorization, "Bearer job-key");
+    const page = Number(url.searchParams.get("page"));
+    return new Response(JSON.stringify({ jobs: page === 1 ? [
+      { id: 1, name: "Build (linux)", status: "completed", conclusion: "success", html_url: "https://github.com/org/repo/actions/runs/10/job/1", started_at: "2026-12-19T00:00:00Z", completed_at: "2026-12-19T00:01:25Z" },
+      { id: 2, name: "Build (mac-arm64)", status: "in_progress" }
+    ] : [
+      { id: 3, name: "Build (mac-x64)", status: "completed", conclusion: "failure" },
+      { id: 4, name: "Create GitHub Release", status: "queued" }
+    ] }), { headers: page === 1 ? { link: '<https://api.github.com/repos/org/repo/actions/runs/10/jobs?page=2>; rel="next"' } : {} });
+  });
+  const jobs = await github.fetchPipelineJobs({ apiBaseUrl: "https://api.github.com", projectId: "org/repo", pipelineId: 10, token: "job-key" });
+  assert.deepEqual(jobs.map((job) => job.status), ["success", "running", "failed", "pending"]);
+  assert.deepEqual(jobs.map((job) => job.completed), [true, false, true, false]);
+  assert.equal(jobs[0].durationSec, 85);
+  assert.equal(jobs[1].durationSec, null);
+  assert.equal(jobs[3].rawStatus, "queued");
+  assert.equal(jobs[1].name, "Build (mac-arm64)");
+});
+
+test("GitLab job bubbles preserve stage, manual/skipped states and allowed failures without retried jobs", async (t) => {
+  mockFetch(t, async (input, options) => {
+    const url = new URL(input);
+    assert.equal(url.pathname, "/api/v4/projects/group%2Frepo/pipelines/12/jobs");
+    assert.equal(url.searchParams.get("include_retried"), "false");
+    assert.equal(options.headers["PRIVATE-TOKEN"], "gl-job-key");
+    const page = Number(url.searchParams.get("page"));
+    return new Response(JSON.stringify(page === 1
+      ? [{ id: 1, name: "build:linux", stage: "build", status: "failed", allow_failure: true, duration: 12.5, web_url: "https://gitlab.example/group/repo/-/jobs/1" }]
+      : [{ id: 2, name: "deploy", stage: "deploy", status: "manual" }, { id: 3, name: "optional", status: "skipped" }]),
+    { headers: { "x-next-page": page === 1 ? "2" : "" } });
+  });
+  const jobs = await gitlab.fetchPipelineJobs({ apiBaseUrl: "https://gitlab.example/api/v4", projectId: "group/repo", pipelineId: 12, token: "gl-job-key" });
+  assert.equal(jobs.length, 3);
+  assert.equal(jobs[0].stage, "build");
+  assert.equal(jobs[0].allowFailure, true);
+  assert.equal(jobs[0].durationSec, 12.5);
+  assert.equal(jobs[1].status, "manual");
+  assert.equal(jobs[2].status, "skipped");
+  assert.deepEqual(jobs.map((job) => job.completed), [true, false, true]);
+});
+
+test("job completion follows provider lifecycle, including neutral/action-required GitHub conclusions", async (t) => {
+  const conclusions = ["success", "failure", "cancelled", "timed_out", "skipped", "neutral", "action_required", "future_conclusion"];
+  mockFetch(t, async () => json({ jobs: conclusions.map((conclusion, id) => ({ id, status: "completed", conclusion })) }));
+  const options = { projectId: "org/repo", pipelineId: 1 };
+  const githubJobs = await github.fetchPipelineJobs({ ...options, apiBaseUrl: "https://api.github.com" });
+  assert.equal(githubJobs.every((job) => job.completed), true);
+  const statuses = ["success", "failed", "canceled", "skipped", "manual", "running", "pending", "created", "waiting_for_resource", "preparing", "scheduled", "canceling", "future_status"];
+  global.fetch = async () => json(statuses.map((status, id) => ({ id, status })));
+  const gitlabJobs = await gitlab.fetchPipelineJobs({ ...options, apiBaseUrl: "https://gitlab.example/api/v4" });
+  assert.deepEqual(gitlabJobs.filter((job) => job.completed).map((job) => job.status), ["success", "failed", "canceled", "skipped"]);
+});
+
+test("job APIs distinguish empty job lists from unavailable/malformed responses", async (t) => {
+  mockFetch(t, async (input) => json(input.includes("api.github.com") ? { jobs: [] } : []));
+  const options = { projectId: "org/repo", pipelineId: 1 };
+  assert.deepEqual(await github.fetchPipelineJobs({ ...options, apiBaseUrl: "https://api.github.com" }), []);
+  assert.deepEqual(await gitlab.fetchPipelineJobs({ ...options, apiBaseUrl: "https://gitlab.example/api/v4" }), []);
+  global.fetch = async () => json({ token: "do-not-echo" }, 403);
+  for (const [provider, apiBaseUrl] of [[github, "https://api.github.com"], [gitlab, "https://gitlab.example/api/v4"]]) {
+    await assert.rejects(provider.fetchPipelineJobs({ ...options, apiBaseUrl }),
+      (error) => error.message.includes("403") && !error.message.includes("do-not-echo"));
+  }
+  global.fetch = async () => json({ unexpected: true });
+  await assert.rejects(github.fetchPipelineJobs({ ...options, apiBaseUrl: "https://api.github.com" }), /Invalid jobs response/);
+  await assert.rejects(gitlab.fetchPipelineJobs({ ...options, apiBaseUrl: "https://gitlab.example/api/v4" }), /Invalid jobs response/);
 });
 
 test("GitHub Enterprise metadata and paginated branches use the configured server", async (t) => {
@@ -275,10 +349,12 @@ test("mixed GitLab/GitHub polling routes credentials per repository and isolates
     const parsed = new URL(url);
     if (parsed.hostname === "api.github.com") {
       assert.equal(options.headers.Authorization, "Bearer token-gh");
+      if (parsed.pathname.endsWith("/jobs")) return json({ jobs: [] });
       if (parsed.pathname.endsWith("/runs")) return json({ workflow_runs: [{ id: 3, status: "in_progress", head_branch: "main" }] });
       return json({ name: "repo", full_name: "org/repo" });
     }
     assert.equal(options.headers["PRIVATE-TOKEN"], parsed.hostname === "gl1.example" ? "token-one" : "token-two");
+    if (parsed.pathname.endsWith("/jobs")) return json([]);
     if (parsed.pathname.endsWith("/pipelines")) {
       assert.notEqual(parsed.searchParams.get("ref"), "paused");
       if (parsed.hostname === "gl2.example") return json({}, 401);
@@ -293,4 +369,101 @@ test("mixed GitLab/GitHub polling routes credentials per repository and isolates
   assert.equal(entries.find((entry) => entry.branch === "paused").pipelineStatus, "paused");
   assert.match(entries.find((entry) => entry.connectionId === "gl2").error, /401/);
   assert.equal(entries.find((entry) => entry.connectionId === "gh").isOngoing, true);
+});
+
+test("monitor shares one jobs request per pipeline per connection and never fetches paused entries", async (t) => {
+  const config = normalizeConfig({
+    ui: { jobDisplay: "bubbles" },
+    connections: [{ id: "gl", provider: "gitlab", apiBaseUrl: "https://gitlab.example", token: "job-key" }],
+    projects: [{ id: "42", connectionId: "gl", branches: ["main", "latest", "paused"] }]
+  });
+  config.ui.pausedEntries = [monitorEntryKey(config.projects[0], "paused")];
+  let requests = 0;
+  mockFetch(t, async (input) => {
+    const url = new URL(input);
+    if (url.pathname.endsWith("/jobs")) {
+      requests += 1;
+      return json([{ id: 8, name: "build", status: "success" }]);
+    }
+    if (url.pathname.endsWith("/pipelines")) {
+      assert.notEqual(url.searchParams.get("ref"), "paused");
+      return json([{ id: 7, ref: "main", status: "success" }]);
+    }
+    return json({ id: 42, name: "Repo" });
+  });
+  const entries = await collectStatuses(config);
+  assert.equal(requests, 1);
+  assert.equal(entries.filter((entry) => entry.jobsLoaded).length, 2);
+  assert.equal(entries[0].jobs[0].name, "build");
+  assert.equal(entries.find((entry) => entry.branch === "paused").jobsLoaded, false);
+});
+
+test("job permission failures do not change a successful pipeline or aggregate traffic light", async (t) => {
+  const config = normalizeConfig({ ui: { jobDisplay: "count" }, projects: [{ id: "42", branches: ["main"] }] });
+  mockFetch(t, async (input) => {
+    if (input.includes("/jobs?")) return json({}, 403);
+    if (input.includes("/pipelines?")) return json([{ id: 7, status: "success" }]);
+    return json({ id: 42, name: "Repo" });
+  });
+  const entries = await collectStatuses(config);
+  assert.equal(entries[0].pipelineStatus, "success");
+  assert.equal(entries[0].error, "");
+  assert.match(entries[0].jobsError, /403/);
+  assert.equal(entries[0].jobsLoaded, false);
+  assert.equal(aggregateLight(entries), "green");
+});
+
+test("same pipeline/project IDs on different instances do not share job lists or credentials", async (t) => {
+  const config = normalizeConfig({
+    ui: { jobDisplay: "bubbles" },
+    connections: ["one", "two"].map((id) => ({ id, provider: "gitlab", apiBaseUrl: `https://${id}.example`, token: `key-${id}` })),
+    projects: ["one", "two"].map((connectionId) => ({ connectionId, id: "42", branches: ["main"] }))
+  });
+  mockFetch(t, async (input, options) => {
+    const url = new URL(input);
+    const id = url.hostname.split(".")[0];
+    assert.equal(options.headers["PRIVATE-TOKEN"], `key-${id}`);
+    if (url.pathname.endsWith("/jobs")) return json([{ id: 1, name: `build-${id}`, status: "running" }]);
+    if (url.pathname.endsWith("/pipelines")) return json([{ id: 7, status: "running" }]);
+    return json({ id: 42, name: "Repo" });
+  });
+  const entries = await collectStatuses(config);
+  assert.equal(entries.find((entry) => entry.connectionId === "one").jobs[0].name, "build-one");
+  assert.equal(entries.find((entry) => entry.connectionId === "two").jobs[0].name, "build-two");
+});
+
+test("both providers skip job requests by default/off and load jobs in bubbles/count modes", async (t) => {
+  let requests = 0;
+  mockFetch(t, async (input) => {
+    const url = new URL(input);
+    const github = url.hostname === "api.github.com";
+    if (url.pathname.endsWith("/jobs")) {
+      requests += 1;
+      return json(github ? { jobs: [{ id: 8, name: "build", status: "completed", conclusion: "success" }] }
+        : [{ id: 8, name: "build", status: "success" }]);
+    }
+    if (url.pathname.endsWith("/runs")) return json({ workflow_runs: [{ id: 7, status: "completed", conclusion: "success" }] });
+    if (url.pathname.endsWith("/pipelines")) return json([{ id: 7, status: "success" }]);
+    return json({ id: 42, name: "Repo", full_name: "org/repo" });
+  });
+  for (const jobDisplay of [undefined, "off", "bubbles", "count"]) {
+    const config = normalizeConfig({
+      ui: { jobDisplay },
+      connections: [
+        { id: "gl", provider: "gitlab", apiBaseUrl: "https://gitlab.example" },
+        { id: "gh", provider: "github", apiBaseUrl: "https://api.github.com" }
+      ],
+      projects: [
+        { connectionId: "gl", id: "42", branches: ["main"] },
+        { connectionId: "gh", id: "org/repo", branches: ["main"] }
+      ]
+    });
+    requests = 0;
+    const entries = await collectStatuses(config);
+    const enabled = ["bubbles", "count"].includes(jobDisplay);
+    assert.equal(requests, enabled ? 2 : 0);
+    assert.equal(entries.every((entry) => entry.jobsLoaded === enabled), true);
+    assert.equal(entries.every((entry) => entry.pipelineStatus === "success" && entry.error === ""), true);
+    assert.equal(aggregateLight(entries), "green");
+  }
 });

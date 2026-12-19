@@ -50,6 +50,7 @@
                   <th>Connection</th>
                   <th>Branch</th>
                   <th>Current status</th>
+                  <th data-jobs-column hidden>Jobs</th>
                   <th>Updated</th>
                   <th>Monitoring</th>
                   <th>Details</th>
@@ -96,6 +97,7 @@
                   <th>Connection</th>
                   <th>Branch</th>
                   <th>Current status</th>
+                  <th data-jobs-column hidden>Jobs</th>
                   <th>Action</th>
                 </tr>
               </thead>
@@ -142,6 +144,15 @@
             <label for="poll-interval">Poll interval (seconds, min 15)</label>
             <input id="poll-interval" type="number" min="15" step="5" value="60" />
             <button id="save-poll-btn">Save Poll Interval</button>
+
+            <h2 class="section-gap">Job status</h2>
+            <label for="job-display">Job display (both status tables)</label>
+            <select id="job-display" aria-describedby="job-display-note">
+              <option value="off">Off</option>
+              <option value="bubbles">Bubbles</option>
+              <option value="count">X/TOT (finished / total)</option>
+            </select>
+            <p id="job-display-note" class="subnote">Saved automatically. Off hides the column and skips job API requests. X counts finished jobs, including failed, canceled and skipped jobs; running, queued and GitLab manual jobs are not finished.</p>
 
             <h2 class="section-gap">Startup</h2>
             <label class="inline-check" for="launch-on-startup">

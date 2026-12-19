@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld("monitorApi", {
   saveConnection: (payload) => ipcRenderer.invoke("config:save-connection", payload),
   removeConnection: (id) => ipcRenderer.invoke("config:remove-connection", id),
   setShowFullPath: (enabled) => ipcRenderer.invoke("config:set-show-full-path", enabled),
+  setJobDisplay: (mode) => ipcRenderer.invoke("config:set-job-display", mode),
   setPollInterval: (intervalSec) => ipcRenderer.invoke("config:set-poll-interval", intervalSec),
   setLaunchOnStartup: (enabled) => ipcRenderer.invoke("config:set-launch-on-startup", enabled),
   setUpdatePath: (updatePath) => ipcRenderer.invoke("config:set-update-path", updatePath),

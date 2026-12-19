@@ -10,10 +10,24 @@ test("normalizeConfig keeps defaults", () => {
   assert.equal(cfg.connections[0].apiBaseUrl, DEFAULT_CONFIG.connections[0].apiBaseUrl);
   assert.equal(cfg.version, 3);
   assert.equal(cfg.ui.showFullPath, true);
+  assert.equal(cfg.ui.jobDisplay, "off");
   assert.equal(cfg.ui.launchOnStartup, false);
   assert.deepEqual(cfg.ui.pausedEntries, []);
   assert.equal(cfg.ui.updatePath, DEFAULT_CONFIG.ui.updatePath);
   assert.deepEqual(cfg.projects, []);
+});
+
+test("job display accepts off/bubbles/count and defaults old or invalid preferences to off", () => {
+  for (const jobDisplay of ["off", "bubbles", "count"]) {
+    const config = normalizeConfig({ ui: { jobDisplay } });
+    assert.equal(config.ui.jobDisplay, jobDisplay);
+    assert.equal(sanitizeConfigForRenderer(config).ui.jobDisplay, jobDisplay);
+    assert.deepEqual(normalizeConfig(JSON.parse(JSON.stringify(config))), config);
+  }
+  for (const jobDisplay of [undefined, null, "", "invalid", true, 1, {}, ["bubbles"]]) {
+    assert.equal(normalizeConfig({ ui: { jobDisplay } }).ui.jobDisplay, "off");
+  }
+  assert.equal(normalizeConfig({ version: 2, ui: { showFullPath: false } }).ui.jobDisplay, "off");
 });
 
 test("normalizeConfig normalizes projects and branches", () => {

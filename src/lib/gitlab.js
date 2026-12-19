@@ -48,6 +48,26 @@ async function fetchLatestPipeline({ apiBaseUrl, projectId, branch, token }) {
   return pipelines[0];
 }
 
+async function fetchPipelineJobs({ apiBaseUrl, projectId, pipelineId, token }) {
+  const jobs = [];
+  for (let page = 1; page <= 100; page += 1) {
+    const query = new URLSearchParams({ include_retried: "false", per_page: "100", page: String(page) });
+    const endpoint = `${apiBaseUrl}/projects/${encodeProjectId(projectId)}/pipelines/${encodeURIComponent(pipelineId)}/jobs?${query}`;
+    const result = await requestJson(endpoint, token, { withHeaders: true });
+    if (!Array.isArray(result.data)) throw new Error("Invalid jobs response from GitLab API");
+    jobs.push(...result.data.map((job) => ({
+      id: String(job.id), name: String(job.name || `Job ${job.id}`),
+      status: String(job.status || "unknown"), rawStatus: String(job.status || "unknown"),
+      completed: ["success", "failed", "canceled", "skipped"].includes(job.status),
+      webUrl: String(job.web_url || ""), stage: String(job.stage || ""), allowFailure: Boolean(job.allow_failure),
+      durationSec: typeof job.duration === "number" && job.duration >= 0 ? job.duration : null
+    })));
+    if (!result.headers.get("x-next-page") && result.data.length < 100) return jobs;
+    if (result.headers.has("x-next-page") && !result.headers.get("x-next-page")) return jobs;
+  }
+  throw new Error("Too many jobs to list from GitLab API");
+}
+
 async function fetchProjectBranches({ apiBaseUrl, projectId, token }) {
   const encodedProjectId = encodeProjectId(projectId);
   const endpoint = `${apiBaseUrl}/projects/${encodedProjectId}/repository/branches?per_page=100`;
@@ -213,6 +233,7 @@ async function fetchIconAssets({ apiBaseUrl, projectId, token, defaultBranch = "
 
 module.exports = {
   fetchLatestPipeline,
+  fetchPipelineJobs,
   fetchProjectBranches,
   fetchProjectDetails,
   fetchCommitGraph,
