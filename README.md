@@ -46,10 +46,18 @@ and server instances, then displays a traffic-light status:
   authenticated account, including accessible private repositories.
 - Shows the current status and repository icon in both Main and Monitored Projects.
 - Configurable job display in **Configuration → Job status**: **Off** (default),
-  **Bubbles** or **X/TOT** in both status tables. Off hides the job column and
-  skips job API requests. Bubbles show individual jobs in a horizontally
-  scrollable row, including GitHub matrix jobs. Hover for job name/status,
-  duration and GitLab stage/allowed-failure information; click to open the job.
+  **Bubbles with details**, **Simple status circles** or **X/TOT** in both status
+  tables. Off hides the job column and skips job API requests. Both bubble styles
+  show individual jobs in a horizontally scrollable row, including GitHub matrix
+  jobs. Hover for job name/status, duration and GitLab stage/allowed-failure
+  information; click to open the job when a link is available.
+- **Simple status circles** hide job names in the row, using round symbols:
+  green **✓** = success, red **X** = failed/canceled, yellow **X** = failed but
+  explicitly allowed by the API, white **−** = waiting, gray **−** = inactive/
+  skipped, blue **−** = ongoing with a subtle pulse. Unknown states use gray **?**.
+  Optional jobs only turn yellow when they actually fail; a missing API flag is
+  never inferred. Circles retain job-detail tooltips and accessible labels.
+  Animation is disabled when the OS/browser requests reduced motion.
 - **X/TOT** shows finished / total jobs returned by the API, not just successes.
   Failed, canceled, skipped and neutral jobs count as finished; running, queued
   and GitLab manual jobs do not. Unknown job data is never displayed as `0/0`.
@@ -94,7 +102,7 @@ next configuration change.
 Defaults:
 - API base URL: `https://gitlab.com/api/v4`
 - Poll interval: `60` seconds (minimum `15`)
-- Job display: `off` (`ui.jobDisplay`: `off`, `bubbles` or `count`), saved
+- Job display: `off` (`ui.jobDisplay`: `off`, `bubbles`, `circles` or `count`), saved
   automatically when changed; existing configurations default to off.
 
 ### Connections and repositories

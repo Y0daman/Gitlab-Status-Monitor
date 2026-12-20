@@ -1,6 +1,6 @@
 {
   "name": "gitlab-status-monitor",
-  "version": "0.2.17",
+  "version": "0.2.18",
   "description": "Tray application for monitoring GitLab pipelines and GitHub Actions with traffic lights",
   "main": "src/main.js",
   "author": {

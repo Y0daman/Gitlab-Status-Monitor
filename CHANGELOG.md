@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.18] - 2026-12-20
+
+### Added
+- Optional simple round job-status circles alongside the existing informative
+  bubbles: green success, red failure, yellow allowed failure, white waiting,
+  gray inactive and blue ongoing, with status symbols and detail tooltips.
+- Subtle pulsing for ongoing circles, respecting reduced-motion preferences;
+  keyboard-focusable circles retain accessible job names and status labels.
+
 ## [0.2.17] - 2026-12-19
 
 ### Added

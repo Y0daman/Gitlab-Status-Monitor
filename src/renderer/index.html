@@ -150,10 +150,12 @@
             <label for="job-display">Job display (both status tables)</label>
             <select id="job-display" aria-describedby="job-display-note">
               <option value="off">Off</option>
-              <option value="bubbles">Bubbles</option>
+              <option value="bubbles">Bubbles with details</option>
+              <option value="circles">Simple status circles</option>
               <option value="count">X/TOT (finished / total)</option>
             </select>
             <p id="job-display-note" class="subnote">Saved automatically. Off hides the column and skips job API requests. X counts finished jobs, including failed, canceled and skipped jobs; running, queued and GitLab manual jobs are not finished.</p>
+            <p id="job-circles-legend" class="subnote" hidden>Circles: green ✓ = success; red X = failed/canceled; yellow X = failed but allowed; white − = waiting; gray − = inactive/skipped; blue − = ongoing (animated). ? = unknown API status. Hover or focus for job details.</p>
 
             <h2 class="section-gap">Startup</h2>
             <label class="inline-check" for="launch-on-startup">

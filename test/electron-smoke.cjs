@@ -130,7 +130,8 @@ async function run() {
       if (url.hostname === "other.test") return json({}, 403);
       return json([
         { id: 10, name: "compile", stage: "build", status: "success", duration: 12, web_url: "https://gitlab.test/project/-/jobs/10" },
-        { id: 11, name: "deploy", stage: "deploy", status: "manual", allow_failure: true }
+        { id: 11, name: "deploy", stage: "deploy", status: "manual", allow_failure: true },
+        { id: 12, name: "lint (allowed failure)", stage: "quality", status: "failed", allow_failure: true, duration: 5 }
       ]);
     }
     if (url.pathname.endsWith("/runs")) return json({ workflow_runs: [{ id: 100, status: "completed", conclusion: "success", head_branch: "main" }] });
@@ -292,10 +293,69 @@ async function run() {
   assert.equal(await evaluate("[...document.querySelector('#status-table .job-list').children].every((chip, _, chips) => chip.offsetTop === chips[0].offsetTop)"), true);
   assert.equal(await evaluate("renderJobs({ pipelineId: 1, jobsLoaded: true, jobs: [] }).includes('No jobs yet')"), true);
 
+  stage = "simple job status circles";
+  await changeJobDisplay("circles");
+  assert.equal(await evaluate("elements.jobCirclesLegend.hidden"), false);
+  assert.equal(await evaluate("document.querySelectorAll('#status-table .job-list')[0].querySelectorAll('.job-circle').length"), 6);
+  assert.equal(await evaluate("document.querySelector('#status-table .job-list .job-name') === null"), true);
+  assert.equal(await evaluate("document.querySelector('#projects-table .job-circle') !== null"), true);
+  for (const [color, symbol] of [["green", "✓"], ["red", "X"], ["yellow", "X"], ["white", "−"], ["gray", "−"], ["blue", "−"]]) {
+    assert.equal(await evaluate(`document.querySelector('#status-table .job-circle.${color}').textContent`), symbol);
+  }
+  const circle = await evaluate(`(() => {
+    const circle = document.querySelector('#status-table .job-circle.green');
+    const style = getComputedStyle(circle);
+    return { width: style.width, height: style.height, radius: style.borderRadius, title: circle.title, label: circle.getAttribute('aria-label') };
+  })()`);
+  assert.equal(circle.width, "24px");
+  assert.equal(circle.height, "24px");
+  assert.equal(circle.radius, "50%");
+  assert.match(circle.title, /Build \(linux\).*success.*1m 25s/);
+  assert.equal(circle.label, circle.title);
+  assert.equal(await evaluate("document.querySelector('#status-table .job-circle.yellow').title.includes('allowed to fail')"), true);
+  assert.equal(await evaluate("document.querySelector('#status-table .job-circle.yellow').getAttribute('role')"), "img");
+  assert.equal(await evaluate("document.querySelector('#status-table .job-circle.yellow').tabIndex"), 0);
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('#status-table .job-circle.white')).backgroundColor"), "rgb(255, 255, 255)");
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('#status-table .job-circle.gray')).backgroundColor"), "rgb(203, 213, 225)");
+  assert.equal(await evaluate("document.querySelector('#status-table .job-circle.green').href"), "https://github.com/org/repo/actions/runs/100/job/1");
+  assert.equal(await evaluate("document.querySelector('#status-table .job-circle[href^=\"javascript:\"]') === null"), true);
+  assert.equal(await evaluate("document.querySelector('#status-table .job-list img') === null"), true);
+  assert.equal(await evaluate("document.querySelectorAll('#status-table .job-circle.is-ongoing:not(.blue)').length"), 0);
+  assert.equal(await evaluate("document.querySelector('#status-table').textContent.includes('Jobs unavailable')"), true);
+  assert.equal(await evaluate("renderJobs({ pipelineId: 1, jobsLoaded: true, jobs: [] }, 'circles').includes('No jobs yet')"), true);
+  assert.equal(await evaluate("renderJobs({ pipelineId: 1, isPaused: true }, 'circles').includes('—')"), true);
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('#status-table .job-list')).flexWrap"), "nowrap");
+  assert.equal(await evaluate("[...document.querySelector('#status-table .job-list').children].every((chip, _, chips) => chip.offsetTop === chips[0].offsetTop)"), true);
+
+  stage = "circle animation and reduced-motion preference";
+  window.webContents.debugger.attach("1.3");
+  try {
+    for (const preference of ["no-preference", "reduce"]) {
+      await window.webContents.debugger.sendCommand("Emulation.setEmulatedMedia", {
+        features: [{ name: "prefers-reduced-motion", value: preference }]
+      });
+      assert.equal(await evaluate("getComputedStyle(document.querySelector('#status-table .job-circle.blue')).animationName"),
+        preference === "reduce" ? "none" : "job-circle-pulse");
+      assert.equal(await evaluate("[...document.querySelectorAll('#status-table .job-circle:not(.blue)')].every((circle) => getComputedStyle(circle).animationName === 'none')"), true);
+    }
+  } finally {
+    await window.webContents.debugger.sendCommand("Emulation.setEmulatedMedia", { features: [] });
+    window.webContents.debugger.detach();
+  }
+  await evaluate("document.querySelector('#status-table .job-circle.yellow').focus()");
+  assert.equal(await evaluate("document.activeElement.classList.contains('job-circle')"), true);
+  if (process.env.MONITOR_UI_SCREENSHOTS === "1") {
+    window.showInactive();
+    await evaluate("window.scrollTo(0, 0)");
+    await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+    await fs.writeFile(path.join(userData, "job-status-circles.png"), (await window.webContents.capturePage()).toPNG());
+  }
+
   stage = "job display counts";
   await changeJobDisplay("count");
   assert.equal(await evaluate("document.querySelector('#status-table .job-count').textContent"), "4/6");
-  assert.equal(await evaluate("document.querySelector('#projects-table .job-count').textContent"), "1/2");
+  assert.equal(await evaluate("document.querySelector('#projects-table .job-count').textContent"), "2/3");
+  assert.equal(await evaluate("elements.jobCirclesLegend.hidden"), true);
   assert.equal(await evaluate("document.querySelector('#status-table .job-count').getAttribute('aria-label').includes('4 of 6 jobs finished')"), true);
   assert.equal(await evaluate("document.querySelector('#status-table').textContent.includes('Jobs unavailable')"), true);
   assert.equal(await evaluate("document.querySelectorAll('.job-bubble').length"), 0);
@@ -547,7 +607,7 @@ async function run() {
   })()`);
   assert.equal(await evaluate("elements.repositoryListStatus.textContent.includes('public repositories only')"), true);
   assert.deepEqual(errors, []);
-  console.log(`Electron smoke passed: left-aligned viewport containment and reachable table columns at 720–1920px, current/GitHub versions, verified installer download with mocked OS launch, update errors/local fallback, job modes, provider icons, scoped controls and safe IPC.\nIsolated test data: ${userData}`);
+  console.log(`Electron smoke passed: persisted detailed/circle/count/off job modes, six circle colors/symbols, allowed failures, reduced-motion animation, accessible safe links, layout at 720–1920px, GitHub updates, provider icons and scoped controls.\nIsolated test data: ${userData}`);
 }
 
 run().then(() => { clearTimeout(watchdog); app.exit(0); }).catch((error) => {

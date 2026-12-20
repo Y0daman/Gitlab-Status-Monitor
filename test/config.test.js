@@ -29,8 +29,8 @@ test("update source defaults to GitHub while retaining local paths as an explici
   }
   assert.equal(normalizeConfig({ ui: { updateSource: "untrusted-url" } }).ui.updateSource, "github");
 });
-test("job display accepts off/bubbles/count and defaults old or invalid preferences to off", () => {
-  for (const jobDisplay of ["off", "bubbles", "count"]) {
+test("job display accepts off/detailed bubbles/circles/count and defaults old or invalid preferences to off", () => {
+  for (const jobDisplay of ["off", "bubbles", "circles", "count"]) {
     const config = normalizeConfig({ ui: { jobDisplay } });
     assert.equal(config.ui.jobDisplay, jobDisplay);
     assert.equal(sanitizeConfigForRenderer(config).ui.jobDisplay, jobDisplay);

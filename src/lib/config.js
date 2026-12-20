@@ -126,7 +126,7 @@ function normalizeConfig(input = {}) {
       .map((branch) => monitorEntryKey(project, branch))
   ))];
   config.ui.showFullPath = config.ui.showFullPath !== false;
-  config.ui.jobDisplay = ["off", "bubbles", "count"].includes(config.ui.jobDisplay) ? config.ui.jobDisplay : "off";
+  config.ui.jobDisplay = ["off", "bubbles", "circles", "count"].includes(config.ui.jobDisplay) ? config.ui.jobDisplay : "off";
   config.ui.updateSource = ["github", "local"].includes(config.ui.updateSource) ? config.ui.updateSource : "github";
   config.ui.updatePath = String(config.ui.updatePath || DEFAULT_CONFIG.ui.updatePath).trim();
   return config;

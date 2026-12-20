@@ -469,7 +469,7 @@ function setupIpc() {
     persistConfig({ ...appConfig, ui: { ...appConfig.ui, showFullPath: Boolean(enabled) } }, false));
 
   ipcMain.handle("config:set-job-display", async (_, mode) => {
-    if (!["off", "bubbles", "count"].includes(mode)) throw new Error("Invalid job display mode");
+    if (!["off", "bubbles", "circles", "count"].includes(mode)) throw new Error("Invalid job display mode");
     return persistConfig({ ...appConfig, ui: { ...appConfig.ui, jobDisplay: mode } });
   });
 

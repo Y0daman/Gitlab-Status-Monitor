@@ -4,7 +4,7 @@ const { isOngoingPipeline } = require("./status");
 
 async function collectStatuses(config) {
   const paused = new Set(config.ui.pausedEntries);
-  const showJobs = ["bubbles", "count"].includes(config.ui.jobDisplay);
+  const showJobs = ["bubbles", "circles", "count"].includes(config.ui.jobDisplay);
   const jobsRequests = new Map();
   return (await Promise.all(config.projects.map(async (project) => {
     const { provider, connection, options } = repositoryContext(config, project);

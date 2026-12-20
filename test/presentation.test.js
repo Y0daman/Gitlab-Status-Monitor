@@ -35,6 +35,32 @@ test("job bubbles have stable accessible symbols for success, ongoing, failed, s
   assert.equal(jobPresentation("future-api-state").symbol, "?");
 });
 
+test("simple circles distinguish success, failures, waiting, inactive and animated ongoing jobs", () => {
+  const circles = { circles: true };
+  assert.deepEqual(jobPresentation("success", circles), { light: "green", symbol: "✓", animated: false });
+  assert.deepEqual(jobPresentation("failed", circles), { light: "red", symbol: "X", animated: false });
+  assert.deepEqual(jobPresentation("canceled", circles), { light: "red", symbol: "X", animated: false });
+  for (const status of ["running", "canceling"]) {
+    assert.deepEqual(jobPresentation(status, circles), { light: "blue", symbol: "−", animated: true });
+  }
+  for (const status of ["pending", "created", "preparing", "waiting", "waiting_for_resource", "scheduled"]) {
+    assert.deepEqual(jobPresentation(status, circles), { light: "white", symbol: "−", animated: false });
+  }
+  for (const status of ["manual", "skipped"]) {
+    assert.deepEqual(jobPresentation(status, circles), { light: "gray", symbol: "−", animated: false });
+  }
+  assert.deepEqual(jobPresentation("future-api-state", circles), { light: "gray", symbol: "?", animated: false });
+});
+
+test("yellow circles mean failed but explicitly allowed, never waiting or a successful optional job", () => {
+  assert.deepEqual(jobPresentation("failed", { circles: true, allowFailure: true }), { light: "yellow", symbol: "X", animated: false });
+  for (const [status, light] of [["success", "green"], ["pending", "white"], ["manual", "gray"], ["running", "blue"], ["canceled", "red"]]) {
+    assert.equal(jobPresentation(status, { circles: true, allowFailure: true }).light, light);
+  }
+  // The existing informative-bubble appearance remains unchanged.
+  assert.deepEqual(jobPresentation("running", { allowFailure: true }), { light: "yellow", symbol: "●" });
+});
+
 test("job links only accept credential-free HTTP(S) URLs", () => {
   assert.equal(safeHttpUrl("https://github.com/org/repo/actions/runs/1/job/2"), "https://github.com/org/repo/actions/runs/1/job/2");
   for (const url of ["javascript:alert(1)", "file:///tmp/test", "https://token:password@example.com", "not a URL"]) {

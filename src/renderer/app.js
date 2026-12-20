@@ -37,6 +37,7 @@ const elements = {
   repositoryListStatus: document.getElementById("repository-list-status"),
   showFullPath: document.getElementById("show-full-path"),
   jobDisplay: document.getElementById("job-display"),
+  jobCirclesLegend: document.getElementById("job-circles-legend"),
   overallStatus: document.getElementById("overall-status"),
   appError: document.getElementById("app-error"),
   savePollBtn: document.getElementById("save-poll-btn"),
@@ -977,8 +978,9 @@ function renderJobs(entry, mode = appState.config.ui.jobDisplay) {
     return `<span class="job-count" title="${title}" aria-label="${title}">${completed}/${total}</span>`;
   }
   if (!entry.jobs?.length) return '<span class="job-note">No jobs yet</span>';
+  const circles = mode === "circles";
   const bubbles = entry.jobs.map((job) => {
-    const { light, symbol } = jobPresentation(job.status);
+    const { light, symbol, animated } = jobPresentation(job.status, { circles, allowFailure: job.allowFailure });
     const status = job.rawStatus || job.status || "unknown";
     let title = `${job.name} — ${status}`;
     if (job.stage) title += ` · stage: ${job.stage}`;
@@ -987,11 +989,12 @@ function renderJobs(entry, mode = appState.config.ui.jobDisplay) {
       title += seconds >= 60 ? ` · ${Math.floor(seconds / 60)}m ${seconds % 60}s` : ` · ${seconds}s`;
     }
     if (job.allowFailure) title += " · allowed to fail";
-    const attributes = `class="job-bubble ${light}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}"`;
-    const content = `<span class="job-symbol" aria-hidden="true">${symbol}</span><span class="job-name">${escapeHtml(job.name)}</span>`;
+    const classes = `job-bubble ${light}${circles ? " job-circle" : ""}${animated ? " is-ongoing" : ""}`;
+    const attributes = `class="${classes}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}"`;
+    const content = `<span class="job-symbol" aria-hidden="true">${symbol}</span>${circles ? "" : `<span class="job-name">${escapeHtml(job.name)}</span>`}`;
     const url = safeHttpUrl(job.webUrl);
     return url ? `<a ${attributes} href="${escapeHtml(url)}" target="_blank" rel="noreferrer">${content}</a>`
-      : `<span ${attributes}>${content}</span>`;
+      : `<span ${attributes}${circles ? ' role="img" tabindex="0"' : ""}>${content}</span>`;
   }).join("");
   return `<div class="job-list" role="group" aria-label="Pipeline jobs">${bubbles}</div>`;
 }
@@ -1115,6 +1118,7 @@ function renderState(payload) {
   elements.currentVersion.textContent = version;
   elements.updateSource.value = config.ui.updateSource;
   elements.jobDisplay.value = config.ui.jobDisplay;
+  elements.jobCirclesLegend.hidden = config.ui.jobDisplay !== "circles";
   document.querySelectorAll("th[data-jobs-column]").forEach((header) => { header.hidden = config.ui.jobDisplay === "off"; });
   const aggregate = payload.aggregate || "gray";
   elements.overallStatus.className = `pill ${aggregate}`;

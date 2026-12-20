@@ -17,7 +17,25 @@
     return `${emoji} ${projectName(entry, showFullPath)} (${entry.repositoryId || entry.projectId}) [${entry.branchDisplay || entry.branch}] - ${status}${entry.isOngoing ? " (ongoing)" : ""}`;
   }
 
-  function jobPresentation(status) {
+  function jobPresentation(status, { circles = false, allowFailure = false } = {}) {
+    if (circles) {
+      switch (status) {
+        case "success": return { light: "green", symbol: "✓", animated: false };
+        case "failed": return { light: allowFailure ? "yellow" : "red", symbol: "X", animated: false };
+        case "canceled": return { light: "red", symbol: "X", animated: false };
+        case "running":
+        case "canceling": return { light: "blue", symbol: "−", animated: true };
+        case "pending":
+        case "created":
+        case "preparing":
+        case "waiting":
+        case "waiting_for_resource":
+        case "scheduled": return { light: "white", symbol: "−", animated: false };
+        case "manual":
+        case "skipped": return { light: "gray", symbol: "−", animated: false };
+        default: return { light: "gray", symbol: "?", animated: false };
+      }
+    }
     switch (status) {
       case "success": return { light: "green", symbol: "✓" };
       case "failed":

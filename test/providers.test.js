@@ -432,7 +432,7 @@ test("same pipeline/project IDs on different instances do not share job lists or
   assert.equal(entries.find((entry) => entry.connectionId === "two").jobs[0].name, "build-two");
 });
 
-test("both providers skip job requests by default/off and load jobs in bubbles/count modes", async (t) => {
+test("both providers skip job requests by default/off and load jobs in bubbles/circles/count modes", async (t) => {
   let requests = 0;
   mockFetch(t, async (input) => {
     const url = new URL(input);
@@ -446,7 +446,7 @@ test("both providers skip job requests by default/off and load jobs in bubbles/c
     if (url.pathname.endsWith("/pipelines")) return json([{ id: 7, status: "success" }]);
     return json({ id: 42, name: "Repo", full_name: "org/repo" });
   });
-  for (const jobDisplay of [undefined, "off", "bubbles", "count"]) {
+  for (const jobDisplay of [undefined, "off", "bubbles", "circles", "count"]) {
     const config = normalizeConfig({
       ui: { jobDisplay },
       connections: [
@@ -460,7 +460,7 @@ test("both providers skip job requests by default/off and load jobs in bubbles/c
     });
     requests = 0;
     const entries = await collectStatuses(config);
-    const enabled = ["bubbles", "count"].includes(jobDisplay);
+    const enabled = ["bubbles", "circles", "count"].includes(jobDisplay);
     assert.equal(requests, enabled ? 2 : 0);
     assert.equal(entries.every((entry) => entry.jobsLoaded === enabled), true);
     assert.equal(entries.every((entry) => entry.pipelineStatus === "success" && entry.error === ""), true);
