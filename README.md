@@ -13,12 +13,12 @@ and server instances, then displays a traffic-light status:
 
 - Runs in tray/status menu with an aggregated traffic light.
 - Optional expanded tray mode shows one entry per configured project branch.
-- On macOS, left-clicking the menu-bar icon opens an app-rendered dropdown with
+- On macOS, right-clicking the menu-bar icon opens an app-rendered dropdown with
   the same job bubbles/circles, colors, tooltips and reduced-motion-aware pulse
   as the dashboard. Enable **Show projects and branches** and select a **Job
   status** mode there or in Configuration; both views share the saved preference.
   The dropdown scrolls on small displays, closes on Escape or an outside click,
-  and retains direct pipeline/job links. Right-click (or **System Menu**) opens
+  and retains direct pipeline/job links. Left-click (or **System Menu**) opens
   the original native menu. Other operating systems retain their native menus.
 - Repository icons appear to the left of the traffic light in the tray menu and dashboard.
   Resolution order: the project's own avatar, then a matching `assets/*icon.png`

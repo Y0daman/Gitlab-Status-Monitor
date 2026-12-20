@@ -353,7 +353,7 @@ function rebuildTrayMenu() {
   const updateHint = updateOffer && updateOffer.available ? ` | Update ${updateOffer.latestVersion}` : "";
   tray.setToolTip(`GitLab Status Monitor - ${aggregate.toUpperCase()}${updateHint}`);
   nativeTrayMenu = Menu.buildFromTemplate(menuItems);
-  // macOS left-click opens our HTML panel; right-click retains the system menu.
+  // macOS right-click opens our HTML panel; left-click opens the system menu.
   if (process.platform !== "darwin") tray.setContextMenu(nativeTrayMenu);
 }
 
@@ -630,13 +630,13 @@ async function bootstrap() {
         BrowserWindow, screen, getTrayBounds: () => tray.getBounds(),
         getState: () => trayPanelState(currentState())
       });
-      tray.on("click", () => trayPanel.toggle().catch((error) => {
+      tray.on("right-click", () => trayPanel.toggle().catch((error) => {
         if (isQuitting) return;
         console.error("Tray panel failed:", error.message);
         trayPanel.destroy();
         tray.popUpContextMenu(nativeTrayMenu);
       }));
-      tray.on("right-click", () => { trayPanel.hide(); tray.popUpContextMenu(nativeTrayMenu); });
+      tray.on("click", () => { trayPanel.hide(); tray.popUpContextMenu(nativeTrayMenu); });
     } else {
       tray.on("click", () => tray.popUpContextMenu(nativeTrayMenu));
     }

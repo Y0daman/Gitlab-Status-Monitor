@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.21] - 2026-12-20
+
+### Changed
+- On macOS, right-click opens the app-rendered job-bubble dropdown and left-click
+  opens the native system menu. Other operating systems are unchanged.
+
 ## [0.2.20] - 2026-12-20
 
 ### Fixed
