@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.19] - 2026-12-20
+
+### Fixed
+- macOS PKGs now install only into `/Applications` and cannot redirect updates
+  into `~/Applications`, another volume or a relocated copy of the app.
+- The macOS installer asks running copies to close before replacement, then
+  reopens the installed app as the logged-in desktop user, never as root.
+- Update settings show the running macOS app path and the PKG destination.
+  Existing extra copies are left untouched.
+
 ## [0.2.18] - 2026-12-20
 
 ### Added

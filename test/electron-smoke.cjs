@@ -193,6 +193,23 @@ async function run() {
   assert.equal(state.updateOffer.currentVersion, currentVersion);
   assert.equal(await evaluate("elements.appVersion.textContent.includes(appState.appVersion)"), true);
   assert.equal(await evaluate("elements.currentVersion.textContent"), currentVersion);
+  if (process.platform === "darwin") {
+    assert.deepEqual(state.macInstallation, { runningPath: "", targetPath: "/Applications/GitLab Status Monitor.app" });
+    assert.equal(await evaluate("elements.macInstallationNote.hidden"), false);
+    assert.equal(await evaluate("elements.macInstallationNote.textContent.includes('/Applications/GitLab Status Monitor.app')"), true);
+    assert.equal(await evaluate("elements.macInstallationNote.textContent.includes('development build')"), true);
+    // Duplicate installed copies must be distinguishable, with paths rendered as
+    // text (including unusual characters), without touching real installations.
+    await evaluate(`appState.macInstallation.runningPath = "/Users/test/Applications/<old>.app"; renderUpdateOffer(appState.updateOffer)`);
+    assert.equal(await evaluate("elements.macInstallationNote.textContent.includes('/Users/test/Applications/<old>.app')"), true);
+    assert.equal(await evaluate("elements.macInstallationNote.children.length"), 0);
+    await evaluate("appState.macInstallation = null; renderUpdateOffer(appState.updateOffer)");
+    assert.equal(await evaluate("elements.macInstallationNote.hidden"), true);
+    await evaluate("refreshState()");
+  } else {
+    assert.equal(state.macInstallation, null);
+    assert.equal(await evaluate("elements.macInstallationNote.hidden"), true);
+  }
   assert.equal(await evaluate("elements.githubVersion.textContent"), "99.0.0");
   assert.equal(await evaluate("elements.githubReleaseLink.href"), `${RELEASES_URL}/tag/99.0.0`);
   assert.equal(await evaluate("elements.localUpdateControls.hidden"), true);
@@ -212,6 +229,9 @@ async function run() {
   assert.deepEqual(await fs.readFile(openedInstallers[0]), installerBytes);
   assert.equal(await evaluate("window.updateStates.includes('downloading')"), true);
   assert.ok(["opened", "downloaded"].includes(state.updateOffer.status));
+  if (state.updateOffer.status === "opened") {
+    assert.equal(await evaluate("elements.updateStatus.textContent"), "Installer opened. Follow its instructions to complete the update.");
+  }
 
   stage = "updater errors and no downgrade";
   updateCheckError = 429;

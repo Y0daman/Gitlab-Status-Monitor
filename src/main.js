@@ -194,6 +194,10 @@ function currentState() {
     autoLaunchSupported: isAutoLaunchAvailable(),
     appVersion: currentAppVersion(),
     isPackaged: app.isPackaged,
+    macInstallation: process.platform === "darwin" ? {
+      runningPath: app.isPackaged ? path.dirname(path.dirname(path.dirname(app.getPath("exe")))) : "",
+      targetPath: "/Applications/GitLab Status Monitor.app"
+    } : null,
     updateOffer
   };
 }

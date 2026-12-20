@@ -47,6 +47,7 @@ const elements = {
   installUpdateBtn: document.getElementById("install-update-btn"),
   appVersion: document.getElementById("app-version"),
   currentVersion: document.getElementById("current-version"),
+  macInstallationNote: document.getElementById("mac-installation-note"),
   githubVersion: document.getElementById("github-version"),
   githubReleaseLink: document.getElementById("github-release-link"),
   updateSource: document.getElementById("update-source"),
@@ -214,6 +215,11 @@ function pausedEntrySet() {
 
 function renderUpdateOffer(offer) {
   const info = offer || {};
+  const macInstallation = appState.macInstallation;
+  elements.macInstallationNote.hidden = !macInstallation;
+  elements.macInstallationNote.textContent = macInstallation
+    ? `PKG destination: ${macInstallation.targetPath}. Running app: ${macInstallation.runningPath || "development build (not installed)"}. New PKG installers ask you to close the app and reopen the installed copy after installation. DMG and older PKG installers require a manual restart.`
+    : "";
   const busy = updateActionPending || ["checking", "downloading"].includes(info.status);
   const github = info.source !== "local";
   elements.installUpdateBtn.disabled = busy || !info.available || Boolean(info.error);
@@ -234,7 +240,7 @@ function renderUpdateOffer(offer) {
   if (info.status === "checking") message = "Checking for updates…";
   else if (info.status === "downloading") message = `Downloading and verifying installer: ${info.progress || 0}%`;
   else if (info.error) message = `Update error: ${info.error}`;
-  else if (info.status === "opened") message = "Installer opened. Complete installation, then restart the app.";
+  else if (info.status === "opened") message = "Installer opened. Follow its instructions to complete the update.";
   else if (info.status === "downloaded") message = `AppImage downloaded: ${info.filePath}. Quit the app and replace your existing AppImage manually.`;
   else if (info.available) message = `Update available: ${info.latestVersion} (${info.fileName})`;
   else if (info.latestVersion) message = "No newer version available.";

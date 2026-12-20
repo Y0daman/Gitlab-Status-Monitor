@@ -115,7 +115,8 @@ h2 {
   margin-top: 10px;
 }
 
-#update-status {
+#update-status,
+#mac-installation-note {
   overflow-wrap: anywhere;
 }
 

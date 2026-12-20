@@ -1,0 +1,31 @@
+#!/bin/sh
+
+# A bundle-specific script (not the reserved top-level "postinstall") prevents
+# electron-builder/pkgbuild from registering the launch twice.
+# Installer runs this script as root after replacing the bundle. Never launch
+# Electron as root, on another target volume, or without a logged-in GUI user.
+APP_PATH="/Applications/GitLab Status Monitor.app"
+if [ "$3" != "/" ] || [ ! -d "$APP_PATH" ]; then
+  exit 0
+fi
+
+CONSOLE_USER=$(/usr/bin/stat -f "%Su" /dev/console) || exit 0
+case "$CONSOLE_USER" in
+  ""|root|loginwindow|_mbsetupuser) exit 0 ;;
+esac
+CONSOLE_UID=$(/usr/bin/id -u "$CONSOLE_USER") || exit 0
+case "$CONSOLE_UID" in
+  ""|*[!0-9]*) exit 0 ;;
+esac
+if [ "$CONSOLE_UID" -lt 501 ]; then
+  exit 0
+fi
+
+# Use both the GUI bootstrap session and the user's credentials/HOME. An
+# absolute bundle path and -n avoid reactivating a copy in ~/Applications.
+# A launch failure must not turn a successfully installed update into a failure.
+if ! /bin/launchctl asuser "$CONSOLE_UID" /usr/bin/sudo -H -u "$CONSOLE_USER" \
+  /usr/bin/open -n -a "$APP_PATH"; then
+  echo "GitLab Status Monitor was installed at $APP_PATH. Open it manually to finish the update."
+fi
+exit 0

@@ -218,9 +218,20 @@ equal/older releases are displayed but never offered as a downgrade.
   verifies its size and GitHub-provided SHA-256 digest before opening it.
   Downloads are HTTPS-only with a GitHub release-CDN redirect allowlist. Failed
   or corrupt downloads are not opened.
-- macOS prefers a signed PKG (DMG fallback); Windows uses the EXE installer.
-  Complete the OS installer and restart the app. There is no silent install,
-  automatic quit/restart or replacement of a running app.
+- macOS prefers a signed PKG (DMG fallback). New PKGs install only into
+  **`/Applications/GitLab Status Monitor.app`**, never `~/Applications` or another
+  volume, and do not relocate to an older copy elsewhere. The macOS installer
+  asks you to close running copies before replacing the bundle, then opens the
+  installed copy as the logged-in desktop user. Complete the installer and its
+  administrator authorization; this is not a silent install. Headless/offline
+  installations do not launch the app. If launch fails, open the exact path above.
+- The macOS update settings show the running app's path and PKG destination.
+  Earlier PKGs could install to `~/Applications` while the `/Applications` copy
+  stayed unchanged. Extra copies are not removed automatically: quit them and
+  open the `/Applications` copy, then check the version in the header.
+  This packaging fix also works when a new PKG is opened by an older app.
+- DMGs and older PKGs still require a manual quit/replacement/restart.
+  Windows uses the EXE installer; follow its completion instructions.
 - Linux AppImages are downloaded and revealed in the file manager, **not executed
   as installers**. Quit and replace your existing AppImage manually. A DEB is
   used if the release has no AppImage for the supported architecture.
