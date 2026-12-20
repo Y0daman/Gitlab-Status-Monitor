@@ -1,0 +1,28 @@
+html, body { height: 100%; overflow: hidden; }
+body { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; background: var(--bg); font-size: 13px; }
+header, footer { padding: 12px; background: var(--card); }
+header { border-bottom: 1px solid var(--border); }
+.tray-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+button, select { width: auto; margin: 0; font-size: inherit; }
+button { padding: 6px 9px; }
+button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#close { padding: 1px 9px; font-size: 22px; background: transparent; color: var(--text); border-color: transparent; }
+.tray-options { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 8px; }
+.tray-options label { display: inline-flex; align-items: center; gap: 5px; margin: 0; font-size: inherit; }
+.tray-options input { width: auto; margin: 0; }
+.tray-options select { min-width: 0; max-width: 100%; padding: 5px; }
+#update { margin-top: 8px; }
+#tray-error { color: #991b1b; overflow-wrap: anywhere; }
+#entries { overflow-y: auto; overflow-x: hidden; padding: 10px 12px; }
+.tray-entry { padding: 10px; margin-bottom: 8px; min-width: 0; border: 1px solid var(--border); border-radius: 9px; background: var(--card); }
+.entry-heading { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.repository-icon { width: 20px; height: 20px; flex: 0 0 auto; object-fit: contain; }
+.entry-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.entry-title a { color: var(--text); }
+.entry-meta { color: var(--muted); margin: 5px 0 4px; overflow-wrap: anywhere; }
+.tray-entry .pill { min-width: 0; max-width: 45%; font-size: 12px; overflow-wrap: anywhere; }
+.tray-entry .job-list { max-width: 100%; }
+.tray-entry .job-bubble { max-width: min(220px, 100%); }
+.tray-entry .job-circle { max-width: 24px; }
+.empty { color: var(--muted); }
+footer { display: flex; flex-wrap: wrap; gap: 6px; border-top: 1px solid var(--border); }

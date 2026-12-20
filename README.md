@@ -13,6 +13,13 @@ and server instances, then displays a traffic-light status:
 
 - Runs in tray/status menu with an aggregated traffic light.
 - Optional expanded tray mode shows one entry per configured project branch.
+- On macOS, left-clicking the menu-bar icon opens an app-rendered dropdown with
+  the same job bubbles/circles, colors, tooltips and reduced-motion-aware pulse
+  as the dashboard. Enable **Show projects and branches** and select a **Job
+  status** mode there or in Configuration; both views share the saved preference.
+  The dropdown scrolls on small displays, closes on Escape or an outside click,
+  and retains direct pipeline/job links. Right-click (or **System Menu**) opens
+  the original native menu. Other operating systems retain their native menus.
 - Repository icons appear to the left of the traffic light in the tray menu and dashboard.
   Resolution order: the project's own avatar, then a matching `assets/*icon.png`
   file in the repository, then the GitLab/GitHub provider logo. GitHub owner/profile
@@ -47,8 +54,8 @@ and server instances, then displays a traffic-light status:
 - Shows the current status and repository icon in both Main and Monitored Projects.
 - Configurable job display in **Configuration → Job status**: **Off** (default),
   **Bubbles with details**, **Simple status circles** or **X/TOT** in both status
-  tables. Off hides the job column and skips job API requests. Both bubble styles
-  show individual jobs in a horizontally scrollable row, including GitHub matrix
+  tables and the macOS dropdown. Off hides jobs and skips job API requests.
+  Both bubble styles show individual jobs in a horizontally scrollable row, including GitHub matrix
   jobs. Hover for job name/status, duration and GitLab stage/allowed-failure
   information; click to open the job when a link is available.
 - **Simple status circles** hide job names in the row, using round symbols:

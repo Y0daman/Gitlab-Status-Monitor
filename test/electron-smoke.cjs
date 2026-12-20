@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
-const { app, Menu, nativeImage, shell, Notification } = require("electron");
+const { app, Menu, nativeImage, shell, Notification, Tray, BrowserWindow, ipcMain } = require("electron");
 const { createHash } = require("node:crypto");
 const { normalizeConfig } = require("../src/lib/config");
 const { projectKey, monitorEntryKey } = require("../src/lib/presentation");
@@ -23,6 +23,22 @@ const watchdog = setTimeout(() => {
   app.exit(1);
 }, 30000);
 let menuTemplate = [];
+let clickTray;
+let rightClickTray;
+const systemMenus = [];
+Tray.prototype.popUpContextMenu = function (menu) { systemMenus.push(menu); };
+const trayHandlers = new Map();
+const handleIpc = ipcMain.handle;
+ipcMain.handle = function (channel, handler) {
+  if (channel.startsWith("tray:")) trayHandlers.set(channel, handler);
+  return handleIpc.call(this, channel, handler);
+};
+const trayOn = Tray.prototype.on;
+Tray.prototype.on = function (name, listener) {
+  if (name === "click") clickTray = listener;
+  if (name === "right-click") rightClickTray = listener;
+  return trayOn.call(this, name, listener);
+};
 const buildMenu = Menu.buildFromTemplate;
 Menu.buildFromTemplate = function (template) {
   menuTemplate = template;
@@ -54,6 +70,8 @@ async function run() {
   let jobRequests = 0;
   const installerBytes = Buffer.from("fake UI test installer; never execute");
   const openedInstallers = [];
+  const openedLinks = [];
+  shell.openExternal = async (url) => { openedLinks.push(url); };
   shell.openPath = async (file) => { openedInstallers.push(file); return ""; };
   shell.showItemInFolder = (file) => { openedInstallers.push(file); };
   let latestVersion = "99.0.0";
@@ -309,6 +327,111 @@ async function run() {
   assert.equal(await evaluate("document.querySelector('#status-table .job-list a[href^=\"javascript:\"]') === null"), true);
   assert.equal(await evaluate("document.querySelector('#status-table .job-list img') === null"), true);
   assert.equal(await evaluate("document.querySelector('#status-table').textContent.includes('Jobs unavailable')"), true);
+  if (process.platform === "darwin") {
+    stage = "macOS tray dropdown with live job bubbles";
+    await assert.rejects(trayHandlers.get("tray:get-state")({ sender: window.webContents }), /Invalid tray sender/);
+    await assert.rejects(trayHandlers.get("tray:action")({ sender: window.webContents }, "set-expanded", false), /Invalid tray sender/);
+    await clickTray();
+    const panel = BrowserWindow.getAllWindows().find((candidate) => candidate !== window && candidate.webContents.getURL().endsWith("/tray.html"));
+    assert.ok(panel, "Tray click creates an app-rendered dropdown");
+    const panelEval = (code) => panel.webContents.executeJavaScript(code);
+    await panelEval("trayReady");
+    assert.equal(panel.isVisible(), true);
+    assert.equal(await panelEval("typeof window.monitorApi"), "undefined");
+    assert.equal(await panelEval("typeof require"), "undefined");
+    assert.equal(await panelEval("document.querySelectorAll('.tray-entry').length"), 8);
+    assert.equal(await panelEval("document.querySelectorAll('.repository-icon').length"), 8);
+    assert.equal(await panelEval("document.querySelector('.job-name') !== null"), true);
+    assert.equal(await panelEval("document.querySelector('#entries').textContent.includes('Jobs unavailable')"), true);
+    assert.equal(await panelEval("document.querySelector('a[href^=\"javascript:\"]') === null"), true);
+    assert.equal(await panelEval("document.querySelector('.job-list img') === null"), true);
+    await panelEval("action('set-job-display', 'circles')");
+    assert.equal(JSON.parse(await fs.readFile(path.join(userData, "config.json"), "utf8")).ui.jobDisplay, "circles");
+    assert.equal(await evaluate("elements.jobDisplay.value"), "circles");
+    for (const [color, symbol] of [["green", "✓"], ["red", "X"], ["yellow", "X"], ["white", "−"], ["gray", "−"], ["blue", "−"]]) {
+      assert.equal(await panelEval(`document.querySelector('.job-circle.${color}').textContent`), symbol);
+    }
+    assert.equal(await panelEval("document.querySelector('.job-name') === null"), true);
+    assert.equal(await panelEval("document.querySelector('.job-circle.yellow').title.includes('allowed to fail')"), true);
+    assert.equal(await panelEval("document.querySelector('.job-circle.yellow').tabIndex"), 0);
+    panel.webContents.debugger.attach("1.3");
+    try {
+      for (const preference of ["no-preference", "reduce"]) {
+        await panel.webContents.debugger.sendCommand("Emulation.setEmulatedMedia", {
+          features: [{ name: "prefers-reduced-motion", value: preference }]
+        });
+        assert.equal(await panelEval("getComputedStyle(document.querySelector('.job-circle.blue')).animationName"), preference === "reduce" ? "none" : "job-circle-pulse");
+      }
+    } finally {
+      await panel.webContents.debugger.sendCommand("Emulation.setEmulatedMedia", { features: [] });
+      panel.webContents.debugger.detach();
+    }
+    // Both vertical project scrolling and horizontal job scrolling stay inside
+    // the dropdown, even on a small display and with very long matrix names.
+    const savedBounds = panel.getBounds();
+    await panelEval(`(() => {
+      window.traySnapshot = structuredClone(state);
+      const entry = state.entries.find((item) => item.jobsLoaded && !item.jobsError);
+      entry.projectName = 'group/' + 'long-repository-name/'.repeat(20) + 'repo';
+      entry.branchDisplay = 'feature/' + 'long-branch-name/'.repeat(20);
+      entry.jobs = Array.from({ length: 20 }, (_, id) => ({ id, name: 'long-matrix-name-'.repeat(20), status: 'running' }));
+      renderTray(state);
+    })()`);
+    panel.setBounds({ ...savedBounds, width: 340, height: 480 });
+    await panelEval("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+    assert.equal(await panelEval("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), true);
+    assert.equal(await panelEval("getComputedStyle(byId('entries')).overflowY"), "auto");
+    assert.equal(await panelEval("getComputedStyle(document.querySelector('.job-list')).overflowX"), "auto");
+    assert.equal(await panelEval("[...document.querySelectorAll('.job-list')].some((list) => list.scrollWidth > list.clientWidth)"), true);
+    await panelEval("renderTray(window.traySnapshot); delete window.traySnapshot");
+    panel.setBounds(savedBounds);
+    if (process.env.MONITOR_UI_SCREENSHOTS === "1") {
+      await panelEval("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+      await fs.writeFile(path.join(userData, "tray-status-circles.png"), (await panel.webContents.capturePage()).toPNG());
+    }
+    await panelEval("action('set-job-display', 'count')");
+    assert.equal(await panelEval("document.querySelector('.job-count') !== null"), true);
+    await panelEval("action('set-job-display', 'off')");
+    assert.equal(await panelEval("document.querySelector('.job-bubble, .job-count') === null"), true);
+    await panelEval("action('set-expanded', false)");
+    assert.equal(await panelEval("document.querySelector('.tray-entry') === null"), true);
+    await panelEval("action('set-expanded', true)");
+    await panelEval("action('set-full-path', false)");
+    assert.equal(await panelEval("byId('entries').textContent.includes('Group / <Tools> / Repo')"), false);
+    await panelEval("action('set-full-path', true)");
+    await panelEval("action('set-job-display', 'bubbles')");
+    await panelEval("action('open-link', 'javascript:alert(1)')");
+    assert.equal(await panelEval("byId('tray-error').hidden"), false);
+    assert.equal(openedLinks.length, 0);
+    await panelEval("action('open-link', 'https://unrelated.test/')");
+    assert.equal(openedLinks.length, 0);
+    await panelEval("action('open-link', document.querySelector('a.job-bubble').href)");
+    assert.equal(openedLinks.length, 1);
+    assert.equal(panel.isVisible(), false);
+    await clickTray();
+    assert.equal(panel.isVisible(), true);
+    const hiddenByEscape = new Promise((resolve) => panel.once("hide", resolve));
+    panel.webContents.sendInputEvent({ type: "keyDown", keyCode: "Escape" });
+    await hiddenByEscape;
+    assert.equal(panel.isVisible(), false);
+    await clickTray();
+    assert.equal(panel.isVisible(), true);
+    await clickTray();
+    assert.equal(panel.isVisible(), false);
+    await clickTray();
+    await panelEval("action('close')");
+    assert.equal(panel.isVisible(), false);
+    await clickTray();
+    rightClickTray();
+    assert.equal(panel.isVisible(), false);
+    assert.equal(systemMenus.length, 1);
+    assert.ok(systemMenus[0].items.some((item) => item.label === "Open Dashboard"));
+    await clickTray();
+    await panelEval("action('system-menu')");
+    assert.equal(panel.isVisible(), false);
+    assert.equal(systemMenus.length, 2);
+    await evaluate("refreshState()");
+  }
   assert.equal(await evaluate("getComputedStyle(document.querySelector('#status-table .job-list')).flexWrap"), "nowrap");
   assert.equal(await evaluate("[...document.querySelector('#status-table .job-list').children].every((chip, _, chips) => chip.offsetTop === chips[0].offsetTop)"), true);
   assert.equal(await evaluate("renderJobs({ pipelineId: 1, jobsLoaded: true, jobs: [] }).includes('No jobs yet')"), true);
@@ -627,7 +750,7 @@ async function run() {
   })()`);
   assert.equal(await evaluate("elements.repositoryListStatus.textContent.includes('public repositories only')"), true);
   assert.deepEqual(errors, []);
-  console.log(`Electron smoke passed: persisted detailed/circle/count/off job modes, six circle colors/symbols, allowed failures, reduced-motion animation, accessible safe links, layout at 720–1920px, GitHub updates, provider icons and scoped controls.\nIsolated test data: ${userData}`);
+  console.log(`Electron smoke passed: dashboard and macOS tray dropdown, persisted detailed/circle/count/off job modes, six circle colors/symbols, allowed failures, reduced-motion animation, accessible safe links, tray IPC isolation/Escape/toggle, layout at 340–1920px, GitHub updates, provider icons and scoped controls.\nIsolated test data: ${userData}`);
 }
 
 run().then(() => { clearTimeout(watchdog); app.exit(0); }).catch((error) => {

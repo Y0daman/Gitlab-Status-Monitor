@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.20] - 2026-12-20
+
+### Fixed
+- macOS menu-bar dropdown now shows per-branch jobs using the same detailed
+  bubbles, simple circles, counts or off preference as the dashboard.
+- The app-rendered dropdown supports job links, tooltips, pulsing ongoing
+  circles and reduced motion, with screen-contained positioning and scrolling.
+  Escape/outside clicks dismiss it; right-click retains the native system menu.
+
 ## [0.2.19] - 2026-12-20
 
 ### Fixed

@@ -67,7 +67,44 @@
     return { completed: jobs.filter((job) => job.completed).length, total: jobs.length };
   }
 
-  const api = { projectKey, monitorEntryKey, projectName, trayLabel, jobPresentation, jobProgress, safeHttpUrl };
+  function escapeHtml(value) {
+    return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  // Shared by the dashboard and the app-rendered tray dropdown.
+  function jobMarkup(entry, mode) {
+    if (mode === "off") return "";
+    if (entry.isPaused || !entry.pipelineId) return '<span class="job-note">—</span>';
+    if (entry.jobsError) return `<span class="job-note" title="${escapeHtml(entry.jobsError)}">Jobs unavailable</span>`;
+    if (!entry.jobsLoaded) return '<span class="job-note">—</span>';
+    if (mode === "count") {
+      const { completed, total } = jobProgress(entry.jobs);
+      const title = `${completed} of ${total} jobs finished (including failed, canceled and skipped jobs)`;
+      return `<span class="job-count" title="${title}" aria-label="${title}">${completed}/${total}</span>`;
+    }
+    if (!entry.jobs?.length) return '<span class="job-note">No jobs yet</span>';
+    const circles = mode === "circles";
+    const bubbles = entry.jobs.map((job) => {
+      const { light, symbol, animated } = jobPresentation(job.status, { circles, allowFailure: job.allowFailure });
+      const status = job.rawStatus || job.status || "unknown";
+      let title = `${job.name} — ${status}`;
+      if (job.stage) title += ` · stage: ${job.stage}`;
+      if (Number.isFinite(job.durationSec) && job.durationSec >= 0) {
+        const seconds = Math.round(job.durationSec);
+        title += seconds >= 60 ? ` · ${Math.floor(seconds / 60)}m ${seconds % 60}s` : ` · ${seconds}s`;
+      }
+      if (job.allowFailure) title += " · allowed to fail";
+      const classes = `job-bubble ${light}${circles ? " job-circle" : ""}${animated ? " is-ongoing" : ""}`;
+      const attributes = `class="${classes}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}"`;
+      const content = `<span class="job-symbol" aria-hidden="true">${symbol}</span>${circles ? "" : `<span class="job-name">${escapeHtml(job.name)}</span>`}`;
+      const url = safeHttpUrl(job.webUrl);
+      return url ? `<a ${attributes} href="${escapeHtml(url)}" target="_blank" rel="noreferrer">${content}</a>`
+        : `<span ${attributes}${circles ? ' role="img" tabindex="0"' : ""}>${content}</span>`;
+    }).join("");
+    return `<div class="job-list" role="group" aria-label="Pipeline jobs">${bubbles}</div>`;
+  }
+
+  const api = { projectKey, monitorEntryKey, projectName, trayLabel, jobPresentation, jobProgress, safeHttpUrl, escapeHtml, jobMarkup };
   if (typeof module !== "undefined" && module.exports) {
     module.exports = api;
   } else {

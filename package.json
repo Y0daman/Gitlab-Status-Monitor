@@ -1,6 +1,6 @@
 {
   "name": "gitlab-status-monitor",
-  "version": "0.2.19",
+  "version": "0.2.20",
   "description": "Tray application for monitoring GitLab pipelines and GitHub Actions with traffic lights",
   "main": "src/main.js",
   "author": {
@@ -13,7 +13,7 @@
   },
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/config.test.js test/status.test.js test/providers.test.js test/presentation.test.js test/updater.test.js test/mac-installer.test.js",
+    "test": "node --test test/config.test.js test/status.test.js test/providers.test.js test/presentation.test.js test/updater.test.js test/mac-installer.test.js test/tray-panel.test.js",
     "test:ui": "electron test/electron-smoke.cjs",
     "bump:build-version": "npm version patch --no-git-tag-version",
     "build": "npm run bump:build-version && scripts/build-staged.sh --publish never",

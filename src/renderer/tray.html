@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+    <title>GitLab Status Monitor — Menu</title>
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="tray.css" />
+  </head>
+  <body>
+    <header>
+      <div class="tray-heading"><strong id="overall">Overall</strong><button id="close" type="button" aria-label="Close dropdown (Escape)">×</button></div>
+      <button id="update" type="button" hidden></button>
+      <div class="tray-options">
+        <label><input id="expanded" type="checkbox" /> Show projects and branches</label>
+        <label><input id="full-path" type="checkbox" /> Full repository paths</label>
+        <label for="job-display">Job status</label>
+        <select id="job-display">
+          <option value="off">Off</option>
+          <option value="bubbles">Bubbles with details</option>
+          <option value="circles">Simple status circles</option>
+          <option value="count">X/TOT</option>
+        </select>
+      </div>
+      <p id="tray-error" role="alert" hidden></p>
+    </header>
+    <main id="entries" aria-label="Monitored projects and jobs"></main>
+    <footer>
+      <button id="dashboard" type="button">Open Dashboard</button>
+      <button id="refresh" type="button">Refresh Now</button>
+      <button id="system-menu" type="button" title="The system menu is also available by right-clicking the tray icon">System Menu</button>
+      <button id="quit" type="button">Quit</button>
+    </footer>
+    <script src="../lib/presentation.js"></script>
+    <script src="tray.js"></script>
+  </body>
+</html>

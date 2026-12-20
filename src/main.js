@@ -1,17 +1,20 @@
 const path = require("node:path");
 const { watch } = require("node:fs");
-const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, shell, Notification } = require("electron");
+const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, shell, Notification, screen } = require("electron");
 const { loadConfig, saveConfig, resolveConnectionTokenInfo, sanitizeConfigForRenderer } = require("./lib/config");
 const { saveConnection, removeConnection, changeProject } = require("./lib/config-actions");
 const { repositoryContext, connectionContext } = require("./lib/providers");
 const { collectStatuses } = require("./lib/monitor");
-const { monitorEntryKey, trayLabel } = require("./lib/presentation");
+const { monitorEntryKey, trayLabel, safeHttpUrl } = require("./lib/presentation");
+const { createTrayPanel, trayPanelState } = require("./lib/tray-panel");
 const { createFallbackIcon, resolveRepositoryIcon } = require("./lib/repository-icons");
 const { UpdateManager } = require("./lib/updater");
 const { aggregateLight, mapPipelineStatusToLight, lightEmoji, parseBranchesInput } = require("./lib/status");
 
 let tray;
 let mainWindow;
+let trayPanel;
+let nativeTrayMenu;
 let appConfig;
 let updater;
 let statusEntries = [];
@@ -137,6 +140,7 @@ function createCircleIcon(light) {
 }
 
 function openDashboard() {
+  trayPanel?.hide();
   if (!mainWindow) {
     return;
   }
@@ -203,11 +207,10 @@ function currentState() {
 }
 
 function sendStatusUpdate() {
-  if (!mainWindow || mainWindow.isDestroyed()) {
-    return;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("monitor:status-update", currentState());
   }
-
-  mainWindow.webContents.send("monitor:status-update", currentState());
+  trayPanel?.publish();
 }
 
 function stopUpdatePathWatcher() {
@@ -349,7 +352,9 @@ function rebuildTrayMenu() {
   }
   const updateHint = updateOffer && updateOffer.available ? ` | Update ${updateOffer.latestVersion}` : "";
   tray.setToolTip(`GitLab Status Monitor - ${aggregate.toUpperCase()}${updateHint}`);
-  tray.setContextMenu(Menu.buildFromTemplate(menuItems));
+  nativeTrayMenu = Menu.buildFromTemplate(menuItems);
+  // macOS left-click opens our HTML panel; right-click retains the system menu.
+  if (process.platform !== "darwin") tray.setContextMenu(nativeTrayMenu);
 }
 
 function refreshStatuses() {
@@ -421,6 +426,46 @@ async function persistConfig(config, refresh = true) {
 }
 
 function setupIpc() {
+  const requireTraySender = (event) => {
+    if (!trayPanel?.window || event.sender !== trayPanel.window.webContents) throw new Error("Invalid tray sender");
+  };
+  ipcMain.handle("tray:get-state", async (event) => {
+    requireTraySender(event);
+    return trayPanelState(currentState());
+  });
+  ipcMain.handle("tray:action", async (event, action, value) => {
+    requireTraySender(event);
+    switch (action) {
+      case "close": trayPanel.hide(); return null;
+      case "dashboard": openDashboard(); return null;
+      case "quit": app.quit(); return null;
+      case "system-menu": trayPanel.hide(); tray.popUpContextMenu(nativeTrayMenu); return null;
+      case "refresh":
+        repositoryIconCache.clear();
+        await refreshStatuses();
+        break;
+      case "set-expanded":
+      case "set-full-path":
+        if (typeof value !== "boolean") throw new Error("Invalid tray preference");
+        await persistConfig({ ...appConfig, ui: { ...appConfig.ui, [action === "set-expanded" ? "expandedTray" : "showFullPath"]: value } }, false);
+        break;
+      case "set-job-display":
+        if (!["off", "bubbles", "circles", "count"].includes(value)) throw new Error("Invalid job display mode");
+        await persistConfig({ ...appConfig, ui: { ...appConfig.ui, jobDisplay: value } });
+        break;
+      case "open-link": {
+        const url = typeof value === "string" && safeHttpUrl(value);
+        const known = url && statusEntries.some((entry) => safeHttpUrl(entry.pipelineWebUrl) === url
+          || entry.jobs?.some((job) => safeHttpUrl(job.webUrl) === url));
+        if (!known) throw new Error("Invalid pipeline or job link");
+        await shell.openExternal(url);
+        trayPanel.hide();
+        return null;
+      }
+      default: throw new Error("Invalid tray action");
+    }
+    return trayPanelState(currentState());
+  });
   ipcMain.handle("monitor:get-state", async () => currentState());
 
   ipcMain.handle("monitor:refresh", async () => {
@@ -580,7 +625,21 @@ async function bootstrap() {
 
   try {
     tray = new Tray(createCircleIcon("gray"));
-    tray.on("click", () => tray.popUpContextMenu());
+    if (process.platform === "darwin") {
+      trayPanel = createTrayPanel({
+        BrowserWindow, screen, getTrayBounds: () => tray.getBounds(),
+        getState: () => trayPanelState(currentState())
+      });
+      tray.on("click", () => trayPanel.toggle().catch((error) => {
+        if (isQuitting) return;
+        console.error("Tray panel failed:", error.message);
+        trayPanel.destroy();
+        tray.popUpContextMenu(nativeTrayMenu);
+      }));
+      tray.on("right-click", () => { trayPanel.hide(); tray.popUpContextMenu(nativeTrayMenu); });
+    } else {
+      tray.on("click", () => tray.popUpContextMenu(nativeTrayMenu));
+    }
     trayReady = true;
   } catch (error) {
     trayReady = false;
@@ -608,6 +667,7 @@ app.on("web-contents-created", (_event, contents) => {
 
 app.on("before-quit", () => {
   isQuitting = true;
+  trayPanel?.destroy();
   stopUpdatePathWatcher();
   if (pollingTimer) {
     clearInterval(pollingTimer);
